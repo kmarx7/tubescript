@@ -1,0 +1,10 @@
+.venv/
+data/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# 프로젝트와 무관한 로컬 문서
+*.docx
+~$*
+.DS_Store

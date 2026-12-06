@@ -1,0 +1,163 @@
+"""내부 예외와 사용자용 한국어 메시지.
+
+각 예외는 다음을 가진다.
+- code: UI/로그에서 쓰는 짧은 식별자
+- message: 사용자에게 보여 줄 원인 + 조치 (한국어)
+- http_status: API 응답 코드
+- pass_to_next: True면 추출기 체인이 다음 추출기로 넘긴다
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+
+class AppError(Exception):
+    code = "unknown"
+    http_status = 500
+    pass_to_next = True
+    default_message = (
+        "알 수 없는 오류가 발생했습니다. 자세한 내용은 data/app.log 파일을 확인하세요."
+    )
+
+    def __init__(self, message: str | None = None, detail: str = "", **extra: object):
+        self.message = message or self.default_message
+        self.detail = detail
+        self.extra = extra
+        super().__init__(self.message)
+
+    def to_dict(self) -> dict:
+        return {
+            "code": self.code,
+            "message": self.message,
+            "detail": self.detail,
+            **self.extra,
+        }
+
+
+# ── 입력 오류 ────────────────────────────────────────────────
+
+SUPPORTED_URL_HINT = (
+    "지원 형식: youtube.com/watch?v=…, youtu.be/…, youtube.com/shorts/…, "
+    "youtube.com/live/…, youtube.com/embed/…, m.youtube.com/watch?v=…, 또는 11자 영상 ID"
+)
+
+
+class InvalidUrlError(AppError):
+    code = "invalid_url"
+    http_status = 400
+    pass_to_next = False
+
+    def __init__(self, detail: str = ""):
+        super().__init__(f"올바른 YouTube 영상 주소가 아닙니다. {SUPPORTED_URL_HINT}", detail)
+
+
+class PlaylistNotSupportedError(AppError):
+    code = "playlist_not_supported"
+    http_status = 400
+    pass_to_next = False
+
+    def __init__(self, detail: str = ""):
+        super().__init__(
+            "재생목록 주소는 v1에서 지원하지 않습니다. 재생목록 안의 개별 영상 주소를 넣어 주세요.",
+            detail,
+        )
+
+
+# ── 재시도해도 결과가 같은 오류 (다음 추출기로 넘기지 않음) ─────────────
+
+
+class NoTranscriptError(AppError):
+    code = "no_transcript"
+    http_status = 404
+    pass_to_next = False
+    default_message = (
+        "이 영상은 자막을 제공하지 않습니다. "
+        "자막 없는 영상의 음성 인식 기능은 v2에서 추가될 예정입니다."
+    )
+
+
+class LanguageNotAvailableError(AppError):
+    code = "language_not_available"
+    http_status = 404
+    pass_to_next = False
+
+    def __init__(self, language: str, available: list[str], detail: str = ""):
+        langs = ", ".join(available) if available else "없음"
+        super().__init__(
+            f"요청한 언어({language}) 자막이 없습니다. 사용 가능한 언어: {langs}",
+            detail,
+            available_languages=available,
+        )
+
+
+class VideoUnavailableError(AppError):
+    code = "video_unavailable"
+    http_status = 404
+    pass_to_next = False
+    default_message = (
+        "영상을 찾을 수 없습니다. 삭제되었거나 비공개이거나 주소가 잘못되었을 수 있습니다."
+    )
+
+
+class RestrictedVideoError(AppError):
+    code = "restricted_video"
+    http_status = 403
+    pass_to_next = False
+    default_message = (
+        "연령 제한 또는 회원 전용 영상입니다. 로그인이 필요한 영상은 v1에서 지원하지 않습니다."
+    )
+
+
+# ── 다음 추출기로 넘길 오류 ───────────────────────────────────
+
+
+class BlockedError(AppError):
+    code = "blocked"
+    http_status = 429
+    pass_to_next = True
+    default_message = (
+        "YouTube가 요청을 일시적으로 막았습니다. 잠시 후 다시 시도하거나 "
+        "update.sh로 라이브러리를 업데이트하세요."
+    )
+
+
+class ParseError(AppError):
+    code = "parse_error"
+    http_status = 502
+    pass_to_next = True
+    default_message = (
+        "YouTube 응답을 해석하지 못했습니다. YouTube 구조가 바뀌었을 수 있습니다. "
+        "update.sh로 라이브러리를 업데이트해 보세요."
+    )
+
+
+class ExtractorUnavailableError(AppError):
+    code = "extractor_unavailable"
+    http_status = 503
+    pass_to_next = True
+    default_message = "추출기를 사용할 수 없습니다."
+
+
+@dataclass
+class Attempt:
+    extractor: str
+    code: str
+    detail: str
+
+
+class AllExtractorsFailed(AppError):
+    """모든 추출기가 '넘길 오류'로 실패. 차단이 하나라도 있으면 차단 메시지를 쓴다."""
+
+    def __init__(self, attempts: list[Attempt]):
+        self.attempts = attempts
+        blocked = any(a.code == BlockedError.code for a in attempts)
+        base = BlockedError() if blocked else AppError()
+        self.code = base.code
+        self.http_status = base.http_status
+        detail = "\n".join(f"[{a.extractor}] {a.code}: {a.detail}" for a in attempts)
+        super().__init__(base.message, detail)
+
+    def to_dict(self) -> dict:
+        data = super().to_dict()
+        data["attempts"] = [a.__dict__ for a in self.attempts]
+        return data

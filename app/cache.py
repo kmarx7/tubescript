@@ -1,0 +1,101 @@
+"""SQLite 캐시: 자막 결과와 트랙 목록."""
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from app.models import Transcript, TrackInfo, VideoMeta
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS transcripts (
+    video_id     TEXT NOT NULL,
+    language     TEXT NOT NULL,
+    is_generated INTEGER NOT NULL,
+    payload_json TEXT NOT NULL,
+    fetched_at   TEXT NOT NULL,
+    PRIMARY KEY (video_id, language, is_generated)
+);
+CREATE INDEX IF NOT EXISTS idx_transcripts_fetched ON transcripts(fetched_at DESC);
+CREATE TABLE IF NOT EXISTS tracks (
+    video_id     TEXT PRIMARY KEY,
+    payload_json TEXT NOT NULL,
+    fetched_at   TEXT NOT NULL
+);
+"""
+
+
+class Cache:
+    def __init__(self, db_path: Path, tracks_ttl: timedelta = timedelta(hours=24)) -> None:
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._conn = sqlite3.connect(db_path, check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        self._lock = threading.Lock()
+        self._tracks_ttl = tracks_ttl
+        with self._lock:
+            self._conn.executescript(_SCHEMA)
+
+    # ── 자막 ──────────────────────────────────────────────
+
+    def get(self, video_id: str, language: str, is_generated: bool) -> Transcript | None:
+        row = self._one(
+            "SELECT payload_json FROM transcripts WHERE video_id=? AND language=? AND is_generated=?",
+            (video_id, language, int(is_generated)),
+        )
+        return Transcript.from_dict(json.loads(row["payload_json"])) if row else None
+
+    def latest(self, video_id: str, language: str | None = None) -> Transcript | None:
+        """내보내기용: 해당 영상(·언어)의 가장 최근 결과."""
+        sql = "SELECT payload_json FROM transcripts WHERE video_id=?"
+        args: tuple = (video_id,)
+        if language:
+            sql += " AND language=?"
+            args += (language,)
+        row = self._one(sql + " ORDER BY fetched_at DESC LIMIT 1", args)
+        return Transcript.from_dict(json.loads(row["payload_json"])) if row else None
+
+    def put(self, t: Transcript) -> None:
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO transcripts VALUES (?, ?, ?, ?, ?)",
+                (t.video_id, t.language, int(t.is_generated), json.dumps(t.to_dict(), ensure_ascii=False), t.fetched_at),
+            )
+            self._conn.commit()
+
+    def history(self, limit: int) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                """SELECT video_id, language, is_generated, fetched_at,
+                          json_extract(payload_json, '$.title') AS title,
+                          json_extract(payload_json, '$.channel') AS channel
+                   FROM transcripts ORDER BY fetched_at DESC LIMIT ?""",
+                (limit,),
+            ).fetchall()
+        return [{**dict(r), "is_generated": bool(r["is_generated"])} for r in rows]
+
+    # ── 트랙 목록 (YouTube 재요청을 줄이기 위해) ─────────────────
+
+    def get_tracks(self, video_id: str) -> tuple[list[TrackInfo], VideoMeta] | None:
+        row = self._one("SELECT payload_json, fetched_at FROM tracks WHERE video_id=?", (video_id,))
+        if not row:
+            return None
+        if datetime.now(timezone.utc) - datetime.fromisoformat(row["fetched_at"]) > self._tracks_ttl:
+            return None
+        data = json.loads(row["payload_json"])
+        return [TrackInfo(**t) for t in data["tracks"]], VideoMeta(**data["meta"])
+
+    def put_tracks(self, video_id: str, tracks: list[TrackInfo], meta: VideoMeta) -> None:
+        payload = {"tracks": [t.to_dict() for t in tracks], "meta": meta.__dict__}
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO tracks VALUES (?, ?, ?)",
+                (video_id, json.dumps(payload, ensure_ascii=False), now),
+            )
+            self._conn.commit()
+
+    def _one(self, sql: str, args: tuple) -> sqlite3.Row | None:
+        with self._lock:
+            return self._conn.execute(sql, args).fetchone()

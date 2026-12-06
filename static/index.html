@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#fbfaf8" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#17161a" media="(prefers-color-scheme: dark)">
+  <title>yt-insight · 스크립트 추출</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m0 0 4.5-4.5M12 15l-4.5-4.5M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>
+    <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4 10 14M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></symbol>
+  </svg>
+
+  <div class="shell">
+    <main class="main">
+      <header class="masthead">
+        <h1 class="brand">yt-insight</h1>
+        <p class="tagline">YouTube 영상의 자막을 가져와 읽고, 복사하고, 내려받습니다.</p>
+      </header>
+
+      <form id="url-form" class="url-form" autocomplete="off">
+        <label for="url-input" class="sr-only">YouTube 영상 주소</label>
+        <div class="url-row">
+          <input id="url-input" name="url" type="text" inputmode="url" spellcheck="false"
+                 placeholder="https://www.youtube.com/watch?v=… 또는 youtu.be/…" required>
+          <button id="fetch-btn" type="submit" class="btn btn-primary">가져오기</button>
+        </div>
+        <label class="check">
+          <input id="auto-paste" type="checkbox">
+          <span>붙여넣으면 바로 가져오기</span>
+        </label>
+      </form>
+
+      <section id="status" class="status" aria-live="polite" hidden></section>
+
+      <article id="result" class="result" hidden>
+        <div class="video">
+          <a id="v-thumb-link" class="thumb" target="_blank" rel="noopener">
+            <img id="v-thumb" alt="" width="176" height="99" loading="lazy">
+          </a>
+          <div class="video-meta">
+            <h2 id="v-title" class="video-title"></h2>
+            <p id="v-sub" class="video-sub"></p>
+            <p class="video-cache">
+              <span id="v-cache"></span>
+              <button id="refresh-btn" type="button" class="btn-link">
+                <svg class="icon"><use href="#i-refresh"/></svg>새로 가져오기
+              </button>
+            </p>
+          </div>
+        </div>
+
+        <div class="toolbar" role="toolbar" aria-label="자막 도구">
+          <div class="tool-group">
+            <label for="track-select" class="sr-only">자막 트랙</label>
+            <select id="track-select" class="select"></select>
+            <div class="segmented" role="radiogroup" aria-label="보기 방식">
+              <button type="button" role="radio" aria-checked="true" data-view="paragraphs">문단</button>
+              <button type="button" role="radio" aria-checked="false" data-view="segments">타임스탬프</button>
+            </div>
+          </div>
+          <div class="tool-group">
+            <div class="search">
+              <svg class="icon"><use href="#i-search"/></svg>
+              <label for="search-input" class="sr-only">본문 검색</label>
+              <input id="search-input" type="search" placeholder="본문 검색">
+              <span id="search-count" class="search-count" aria-live="polite"></span>
+            </div>
+          </div>
+        </div>
+
+        <div class="actions">
+          <button id="copy-btn" type="button" class="btn">
+            <svg class="icon"><use href="#i-copy"/></svg><span>전체 복사</span>
+          </button>
+          <span class="actions-label">
+            <svg class="icon"><use href="#i-download"/></svg>내려받기
+          </span>
+          <a class="btn btn-quiet" data-format="txt" download>TXT</a>
+          <a class="btn btn-quiet" data-format="md" download>Markdown</a>
+          <a class="btn btn-quiet" data-format="srt" download>SRT</a>
+          <a class="btn btn-quiet" data-format="json" download>JSON</a>
+        </div>
+
+        <div id="body" class="body"></div>
+      </article>
+
+      <section id="empty" class="empty">
+        <p>영상 주소를 붙여넣으면 자막을 문단으로 정리해 보여 줍니다.</p>
+        <p class="muted">수동 자막을 우선하고, 언어는 한국어 → 영어 → 영상 원어 순서로 고릅니다.</p>
+      </section>
+    </main>
+
+    <aside class="rail">
+      <section class="rail-section">
+        <h2 class="rail-title">최근 기록</h2>
+        <ol id="history" class="history"></ol>
+        <p id="history-empty" class="muted small">아직 가져온 영상이 없습니다.</p>
+      </section>
+      <section class="rail-section">
+        <h2 class="rail-title">추출기 상태</h2>
+        <ul id="health" class="health"></ul>
+      </section>
+    </aside>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script src="/static/app.js" defer></script>
+</body>
+</html>

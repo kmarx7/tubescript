@@ -1,0 +1,38 @@
+"""앱 설정. 환경 변수로 일부 값을 덮어쓸 수 있다."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+DATA_DIR = Path(os.environ.get("YTI_DATA_DIR", ROOT_DIR / "data"))
+STATIC_DIR = ROOT_DIR / "static"
+
+HOST = "127.0.0.1"  # 로컬 전용. 절대 0.0.0.0으로 바꾸지 말 것.
+PORT = int(os.environ.get("YTI_PORT", "8765"))
+
+DB_PATH = DATA_DIR / "yt_insight.db"
+LOG_PATH = DATA_DIR / "app.log"
+
+# YouTube로 나가는 요청 사이 최소 간격(초)
+MIN_REQUEST_INTERVAL_SEC = float(os.environ.get("YTI_MIN_INTERVAL", "2.0"))
+
+# 트랙 자동 선택 시 언어 우선순위. 목록에 없으면 영상 원어(첫 트랙)를 쓴다.
+LANGUAGE_PRIORITY: list[str] = ["ko", "en"]
+
+# 추출기 순서. 이름은 각 Extractor.name과 일치해야 한다.
+EXTRACTOR_ORDER: list[str] = ["transcript_api", "ytdlp"]
+
+# 테스트·진단용: 여기에 적힌 추출기는 강제로 실패시킨다 (예: "transcript_api")
+FORCE_FAIL_EXTRACTORS: set[str] = {
+    name.strip()
+    for name in os.environ.get("YTI_FORCE_FAIL", "").split(",")
+    if name.strip()
+}
+
+# 후처리
+REMOVE_SOUND_TAGS = True
+PARAGRAPH_MAX_CHARS = 400
+PARAGRAPH_GAP_SEC = 2.0
+
+HISTORY_LIMIT = 50
