@@ -56,6 +56,16 @@ class Cache:
         row = self._one(sql + " ORDER BY fetched_at DESC LIMIT 1", args)
         return Transcript.from_dict(json.loads(row["payload_json"])) if row else None
 
+    def latest_by_extractor(self, video_id: str, extractor: str) -> Transcript | None:
+        """특정 추출기(예: 음성 인식)로 만든 가장 최근 결과."""
+        row = self._one(
+            """SELECT payload_json FROM transcripts
+               WHERE video_id=? AND json_extract(payload_json, '$.extractor')=?
+               ORDER BY fetched_at DESC LIMIT 1""",
+            (video_id, extractor),
+        )
+        return Transcript.from_dict(json.loads(row["payload_json"])) if row else None
+
     def put(self, t: Transcript) -> None:
         with self._lock:
             self._conn.execute(
@@ -69,7 +79,8 @@ class Cache:
             rows = self._conn.execute(
                 """SELECT video_id, language, is_generated, fetched_at,
                           json_extract(payload_json, '$.title') AS title,
-                          json_extract(payload_json, '$.channel') AS channel
+                          json_extract(payload_json, '$.channel') AS channel,
+                          json_extract(payload_json, '$.extractor') AS extractor
                    FROM transcripts ORDER BY fetched_at DESC LIMIT ?""",
                 (limit,),
             ).fetchall()

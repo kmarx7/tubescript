@@ -144,3 +144,52 @@ def test_8_api_end_to_end(tmp_path: Path, monkeypatch) -> None:
     assert "attachment" in md.headers["content-disposition"]
     r3 = client.post("/api/transcript", json={"url": V["no_captions"]["id"]})
     assert r3.status_code == 404 and r3.json()["error"]["code"] == "no_transcript"
+
+
+# ── 음성 인식 (v2) ──────────────────────────────────────
+
+
+def _asr_service(tmp_path: Path) -> TranscriptService:
+    from app import config
+    from app.extractors.whisper import WhisperTranscriber
+
+    return TranscriptService(
+        Cache(tmp_path / "asr.db"), ExtractorChain([TranscriptApiExtractor()]), fetch_oembed,
+        WhisperTranscriber(config.WHISPER_MODEL, config.WHISPER_MAX_DURATION_SEC),
+    )
+
+
+def _reporter():
+    import threading
+
+    from app.jobs import Job, JobReporter
+
+    job = Job("live", "x")
+    return job, JobReporter(job, threading.Lock())
+
+
+def test_9_whisper_transcribes_real_audio(tmp_path: Path) -> None:
+    """Shorts 음성을 받아 적고, 같은 영상의 자막과 단어가 충분히 겹치는지 본다."""
+    svc = _asr_service(tmp_path)
+    vid = V["shorts"]["id"]
+    job, reporter = _reporter()
+    t = svc.transcribe(vid, "en", reporter)["transcript"]
+    assert t["extractor"] == "whisper" and t["language"] == "en"
+    assert job.progress == 1.0 and t["title"]
+    words = lambda s: set(re.findall(r"[a-z']{4,}", s.lower()))  # noqa: E731
+    reopened = svc.transcript(vid, language="en").transcript  # 같은 DB → 음성 인식 결과가 먼저 맞는다
+    assert reopened.extractor == "whisper" and reopened.full_text == t["full_text"]
+    reference = TranscriptService(Cache(tmp_path / "ref.db"), ExtractorChain([TranscriptApiExtractor()]), fetch_oembed)
+    caption_text = reference.transcript(vid).transcript.full_text
+    overlap = len(words(t["full_text"]) & words(caption_text)) / max(len(words(caption_text)), 1)
+    assert overlap > 0.6, overlap
+
+
+def test_10_whisper_refuses_long_video_before_download(tmp_path: Path) -> None:
+    from app.errors import VideoTooLongError
+
+    svc = _asr_service(tmp_path)
+    _, reporter = _reporter()
+    with pytest.raises(VideoTooLongError):
+        svc.transcribe(V["no_captions"]["id"], None, reporter)
+    assert not list(tmp_path.glob("**/*.m4a"))

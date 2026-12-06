@@ -16,7 +16,9 @@ from app.cache import Cache
 from app.errors import AppError
 from app.extractors.oembed import fetch_oembed
 from app.extractors.registry import build_chain
+from app.extractors.whisper import WhisperTranscriber
 from app.formatters import FORMATS, filename, render
+from app.jobs import JobManager
 from app.service import TranscriptService
 from app.track_select import original_language
 
@@ -38,7 +40,9 @@ log = logging.getLogger("yt_insight.api")
 app = FastAPI(title="yt-insight", docs_url=None, redoc_url=None)
 chain = build_chain()
 cache = Cache(config.DB_PATH)
-service = TranscriptService(cache, chain, fetch_oembed)
+transcriber = WhisperTranscriber(config.WHISPER_MODEL, config.WHISPER_MAX_DURATION_SEC)
+service = TranscriptService(cache, chain, fetch_oembed, transcriber)
+jobs = JobManager(keep=config.JOB_HISTORY_LIMIT)
 
 
 class TracksRequest(BaseModel):
@@ -51,6 +55,12 @@ class TranscriptRequest(BaseModel):
     language: str | None = Field(default=None, max_length=20)
     is_generated: bool | None = None
     force_refresh: bool = False
+
+
+class TranscribeRequest(BaseModel):
+    url: str = Field(min_length=1, max_length=500)
+    # None = 자동 감지. 한국어 설명과 영어 예문이 섞인 강의는 "ko" 권장
+    language: str | None = Field(default=None, pattern="^(ko|en)$")
 
 
 @app.exception_handler(AppError)
@@ -93,6 +103,20 @@ def api_transcript(body: TranscriptRequest) -> dict:
         "tracks": [t.to_dict() for t in result.tracks],
         "cached": result.cached,
     }
+
+
+@app.post("/api/transcribe", status_code=202)
+def api_transcribe(body: TranscribeRequest) -> dict:
+    """음성 인식 작업을 시작한다. 진행 상황은 /api/jobs/{id}로 확인한다."""
+    log.info("POST /api/transcribe url=%s lang=%s", body.url, body.language)
+    video_id = service.check_transcribable(body.url)
+    job = jobs.submit(video_id, lambda reporter: service.transcribe(video_id, body.language, reporter))
+    return {"job": jobs.snapshot(job.id)}
+
+
+@app.get("/api/jobs/{job_id}")
+def api_job(job_id: str) -> dict:
+    return {"job": jobs.snapshot(job_id)}
 
 
 @app.get("/api/export/{video_id}")
@@ -138,10 +162,19 @@ def api_health() -> dict:
                 "note": "강제 실패 설정됨" if e.name in chain.force_fail else (None if ok else info),
             }
         )
+    asr_ok, asr_info = transcriber.is_available()
     return {
         "status": "ok",
         "python": platform.python_version(),
         "extractors": extractors,
+        "transcriber": {
+            "name": transcriber.name,
+            "available": asr_ok,
+            "version": asr_info if asr_ok else None,
+            "note": None if asr_ok else asr_info,
+            "model": transcriber.model,
+            "max_duration_min": config.WHISPER_MAX_DURATION_SEC // 60,
+        },
         "language_priority": config.LANGUAGE_PRIORITY,
         "min_request_interval_sec": config.MIN_REQUEST_INTERVAL_SEC,
         "log_path": str(config.LOG_PATH),

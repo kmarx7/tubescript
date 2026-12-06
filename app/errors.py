@@ -72,7 +72,7 @@ class NoTranscriptError(AppError):
     pass_to_next = False
     default_message = (
         "이 영상은 자막을 제공하지 않습니다. "
-        "자막 없는 영상의 음성 인식 기능은 v2에서 추가될 예정입니다."
+        "음성 인식으로 영상의 말을 직접 받아 적을 수 있습니다."
     )
 
 
@@ -136,6 +136,46 @@ class ExtractorUnavailableError(AppError):
     http_status = 503
     pass_to_next = True
     default_message = "추출기를 사용할 수 없습니다."
+
+
+# ── 음성 인식 (v2) ────────────────────────────────────────
+
+
+class WhisperUnavailableError(AppError):
+    code = "whisper_unavailable"
+    http_status = 503
+    pass_to_next = False
+    default_message = (
+        "음성 인식을 사용할 수 없습니다. Apple Silicon Mac에서 mlx-whisper와 ffmpeg가 필요합니다. "
+        "README의 '음성 인식' 항목을 확인하세요."
+    )
+
+
+class VideoTooLongError(AppError):
+    code = "video_too_long"
+    http_status = 400
+    pass_to_next = False
+
+    def __init__(self, duration_sec: int, limit_sec: int, detail: str = ""):
+        super().__init__(
+            f"영상이 너무 깁니다({duration_sec // 60}분). 음성 인식은 {limit_sec // 60}분 이하 영상만 지원합니다. "
+            "설정의 YTI_WHISPER_MAX_MIN으로 한도를 바꿀 수 있습니다.",
+            detail,
+        )
+
+
+class NoSpeechError(AppError):
+    code = "no_speech"
+    http_status = 422
+    pass_to_next = False
+    default_message = "영상에서 말소리를 찾지 못했습니다. 음악이나 효과음만 있는 영상일 수 있습니다."
+
+
+class JobNotFoundError(AppError):
+    code = "job_not_found"
+    http_status = 404
+    pass_to_next = False
+    default_message = "작업을 찾을 수 없습니다. 서버가 재시작되었을 수 있습니다. 다시 시도해 주세요."
 
 
 @dataclass

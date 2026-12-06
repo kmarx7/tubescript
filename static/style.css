@@ -139,6 +139,14 @@ a { color: inherit; }
 .spinner { width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--line-strong); border-top-color: var(--accent); animation: spin 700ms linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
+/* 음성 인식 */
+.asr-form { display: flex; flex-wrap: wrap; gap: var(--s-3); align-items: center; margin-top: var(--s-4); }
+.asr-hint { margin: var(--s-3) 0 0; line-height: 1.6; }
+.asr-hint b { font-weight: 600; color: var(--text); }
+.asr-elapsed { margin-left: auto; font-family: var(--font-mono); font-size: 12.5px; font-variant-numeric: tabular-nums; color: var(--text-3); }
+.progress { height: 4px; margin-top: var(--s-3); border-radius: 2px; background: var(--surface-2); overflow: hidden; }
+.progress span { display: block; height: 100%; background: var(--accent); transition: width 400ms ease-out; }
+
 .empty { margin-top: var(--s-7); color: var(--text); }
 .empty p { margin: 0 0 var(--s-1); }
 

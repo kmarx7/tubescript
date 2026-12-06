@@ -36,7 +36,7 @@ def to_txt(t: Transcript) -> str:
 
 
 def to_md(t: Transcript) -> str:
-    kind = "자동 생성" if t.is_generated else "수동"
+    kind = "음성 인식" if t.extractor == "whisper" else "자동 생성" if t.is_generated else "수동"
     lines = [
         f"# {t.title or t.video_id}",
         "",

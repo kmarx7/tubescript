@@ -36,3 +36,9 @@ PARAGRAPH_MAX_CHARS = 400
 PARAGRAPH_GAP_SEC = 2.0
 
 HISTORY_LIMIT = 50
+
+# 음성 인식 (v2): 자막 없는 영상에서 mlx-whisper로 받아 적기
+WHISPER_MODEL = os.environ.get("YTI_WHISPER_MODEL", "mlx-community/whisper-large-v3-turbo")
+WHISPER_MAX_DURATION_SEC = int(float(os.environ.get("YTI_WHISPER_MAX_MIN", "180")) * 60)
+# 완료·실패한 음성 인식 작업을 메모리에 보관하는 개수
+JOB_HISTORY_LIMIT = 20

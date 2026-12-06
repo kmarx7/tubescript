@@ -11,7 +11,9 @@ const els = {
   history: $("#history"), historyEmpty: $("#history-empty"), health: $("#health"), toast: $("#toast"),
 };
 
-const state = { transcript: null, tracks: [], view: "paragraphs", url: "", busy: false, matchIndex: -1 };
+const state = { transcript: null, tracks: [], view: "paragraphs", url: "", busy: false, matchIndex: -1, asr: null };
+const ASR = "whisper";
+const LANG_NAMES = { ko: "한국어", en: "영어", ja: "일본어", zh: "중국어" };
 
 // ── 유틸 ────────────────────────────────────────────
 const escapeHtml = (s) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -37,7 +39,10 @@ function toast(msg) {
 }
 
 const trackKey = (t) => `${t.language}|${t.is_generated ? 1 : 0}`;
-const trackLabel = (t) => `${t.language_name || t.language} · ${t.is_generated ? "자동 생성" : "수동"}`;
+const isAsrTrack = (t) => (t.language_name || "").endsWith("(음성 인식)");
+const trackLabel = (t) => isAsrTrack(t)
+  ? `${LANG_NAMES[t.language] || t.language} · 음성 인식`
+  : `${t.language_name || t.language} · ${t.is_generated ? "자동 생성" : "수동"}`;
 
 // ── API ─────────────────────────────────────────────
 async function api(path, options = {}) {
@@ -98,6 +103,77 @@ async function loadTranscript({ url, language = null, isGenerated = null, force 
     render(data.cached);
     loadHistory();
   } catch (err) {
+    if (err.code === "no_transcript" && state.asr?.available) showNoCaptions(url);
+    else showError(err);
+  } finally {
+    setBusy(false);
+  }
+}
+
+// ── 음성 인식 (자막 없는 영상) ─────────────────────────
+const ASR_LANGS = [["auto", "자동"], ["ko", "한국어"], ["en", "영어"]];
+
+function showNoCaptions(url) {
+  const lang = localStorage.getItem("yti.asrLang") || "auto";
+  els.status.hidden = false;
+  els.status.className = "status";
+  els.status.innerHTML = `
+    <p class="status-title">이 영상에는 자막이 없습니다</p>
+    <p class="status-msg">음성을 내려받아 이 Mac에서 직접 받아 적을 수 있습니다.</p>
+    <div class="asr-form">
+      <div class="segmented" role="radiogroup" aria-label="말하는 언어">
+        ${ASR_LANGS.map(([v, l]) => `<button type="button" role="radio" aria-checked="${v === lang}" data-asr-lang="${v}">${l}</button>`).join("")}
+      </div>
+      <button type="button" class="btn btn-primary" data-asr-start>음성 인식으로 받아 적기</button>
+    </div>
+    <p class="asr-hint muted small">한국어 설명과 영어 예문이 섞인 강의는 <b>한국어</b>를 고르세요.
+      처음 한 번은 인식 모델(약 1.6GB)을 내려받습니다. ${state.asr.max_duration_min}분 이하 영상만 됩니다.</p>`;
+  els.status.querySelectorAll("[data-asr-lang]").forEach((btn) => btn.addEventListener("click", () => {
+    els.status.querySelectorAll("[data-asr-lang]").forEach((b) => b.setAttribute("aria-checked", String(b === btn)));
+    localStorage.setItem("yti.asrLang", btn.dataset.asrLang);
+  }));
+  els.status.querySelector("[data-asr-start]").addEventListener("click", () => {
+    const chosen = els.status.querySelector('[data-asr-lang][aria-checked="true"]')?.dataset.asrLang || "auto";
+    startTranscribe(url, chosen === "auto" ? null : chosen);
+  });
+}
+
+const ASR_STAGES = { queued: "순서를 기다리는 중", downloading: "음성 내려받는 중", transcribing: "받아 적는 중" };
+
+function showJob(job) {
+  const pct = Math.round((job.progress || 0) * 100);
+  const step = job.status === "transcribing" ? 2 : 1;
+  els.status.hidden = false;
+  els.status.className = "status";
+  els.status.innerHTML = `
+    <div class="loading"><span class="spinner" aria-hidden="true"></span>
+      <span>${ASR_STAGES[job.status] || "처리 중"} <span class="muted">· ${step}/2단계</span></span>
+      <span class="asr-elapsed">${clock(job.elapsed_sec || 0)}</span></div>
+    <div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"
+         aria-label="${ASR_STAGES[job.status] || "처리 중"}"><span style="width:${pct}%"></span></div>
+    <p class="asr-hint muted small">받아 적는 동안 이 탭을 닫지 마세요. 영상 10분에 보통 1분 안팎 걸립니다.</p>`;
+}
+
+async function startTranscribe(url, language) {
+  if (state.busy) return;
+  setBusy(true);
+  els.result.hidden = true;
+  try {
+    let { job } = await api("/api/transcribe", { method: "POST", body: JSON.stringify({ url, language }) });
+    while (job.status !== "done" && job.status !== "error") {
+      showJob(job);
+      await new Promise((r) => setTimeout(r, 1000));
+      ({ job } = await api(`/api/jobs/${job.id}`));
+    }
+    if (job.status === "error") throw job.error;
+    state.url = url;
+    state.transcript = job.result.transcript;
+    state.tracks = job.result.tracks;
+    clearStatus();
+    render(false);
+    loadHistory();
+    toast(`받아 적었습니다 · ${clock(job.elapsed_sec)} 걸림`);
+  } catch (err) {
     showError(err);
   } finally {
     setBusy(false);
@@ -130,7 +206,7 @@ function render(cached) {
 }
 
 function extractorName(name) {
-  return { transcript_api: "youtube-transcript-api", ytdlp: "yt-dlp" }[name] || name;
+  return { transcript_api: "youtube-transcript-api", ytdlp: "yt-dlp", whisper: "음성 인식(Whisper)" }[name] || name;
 }
 
 function renderBody() {
@@ -183,7 +259,7 @@ async function loadHistory() {
     els.history.innerHTML = items.slice(0, 20).map((h) => `
       <li><button type="button" data-id="${escapeHtml(h.video_id)}" data-lang="${escapeHtml(h.language)}" data-gen="${h.is_generated ? 1 : 0}">
         <span class="h-title">${escapeHtml(h.title || h.video_id)}</span>
-        <span class="h-sub">${escapeHtml(h.language)} · ${h.is_generated ? "자동" : "수동"} · ${escapeHtml(formatDate(h.fetched_at))}</span>
+        <span class="h-sub">${escapeHtml(h.language)} · ${h.extractor === ASR ? "음성 인식" : h.is_generated ? "자동" : "수동"} · ${escapeHtml(formatDate(h.fetched_at))}</span>
       </button></li>`).join("");
   } catch { /* 기록 실패는 조용히 무시 */ }
 }
@@ -191,7 +267,10 @@ async function loadHistory() {
 async function loadHealth() {
   try {
     const data = await api("/api/health");
-    els.health.innerHTML = data.extractors.map((e) => `
+    state.asr = data.transcriber || null;
+    const rows = [...data.extractors];
+    if (state.asr) rows.push({ ...state.asr, note: state.asr.note || "자막 없는 영상용" });
+    els.health.innerHTML = rows.map((e) => `
       <li><span class="dot ${e.available ? "" : "is-off"}" aria-hidden="true"></span>
         <span>${escapeHtml(extractorName(e.name))}${e.note ? `<span class="note">${escapeHtml(e.note)}</span>` : ""}</span>
         <span class="ver">${e.version ? escapeHtml(e.version) : "사용 불가"}</span></li>`).join("");
@@ -221,7 +300,9 @@ els.autoPaste.addEventListener("change", () => localStorage.setItem("yti.autoPas
 
 els.refresh.addEventListener("click", () => {
   const t = state.transcript;
-  if (t) loadTranscript({ url: t.video_id, language: t.language, isGenerated: t.is_generated, force: true });
+  if (!t) return;
+  if (t.extractor === ASR) startTranscribe(t.video_id, t.language);
+  else loadTranscript({ url: t.video_id, language: t.language, isGenerated: t.is_generated, force: true });
 });
 
 els.track.addEventListener("change", () => {
