@@ -13,8 +13,8 @@ from app.errors import AppError, JobNotFoundError
 
 log = logging.getLogger("yt_insight.jobs")
 
-# 단계: queued → downloading → transcribing → done | error
-ACTIVE = {"queued", "downloading", "transcribing"}
+# 단계: queued → downloading → transcribing | writing → done | error
+ACTIVE = {"queued", "downloading", "transcribing", "writing"}
 
 
 @dataclass
@@ -27,6 +27,7 @@ class Job:
     finished_at: float | None = None
     result: dict[str, Any] | None = None
     error: dict[str, Any] | None = None
+    partial: str | None = None      # 생성 중인 글 (노트 스트리밍)
 
     def to_dict(self) -> dict[str, Any]:
         end = self.finished_at or time.time()
@@ -38,6 +39,7 @@ class Job:
             "elapsed_sec": round(end - self.created_at, 1),
             "result": self.result,
             "error": self.error,
+            "partial": self.partial if self.status in ACTIVE else None,
         }
 
 
@@ -57,6 +59,10 @@ class JobReporter:
         with self._lock:
             self._job.progress = max(0.0, min(value, 1.0))
 
+    def text(self, value: str) -> None:
+        with self._lock:
+            self._job.partial = value
+
 
 Work = Callable[[JobReporter], dict[str, Any]]
 
@@ -70,7 +76,7 @@ class JobManager:
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="yti-job")
 
     def submit(self, video_id: str, work: Work) -> Job:
-        """같은 영상의 작업이 이미 진행 중이면 새로 만들지 않고 그 작업을 돌려준다."""
+        """같은 키(영상 등)의 작업이 이미 진행 중이면 새로 만들지 않고 그 작업을 돌려준다."""
         with self._lock:
             running = next(
                 (j for j in self._jobs.values() if j.video_id == video_id and j.status in ACTIVE), None
@@ -82,6 +88,10 @@ class JobManager:
             self._trim()
         self._pool.submit(self._run, job, work)
         return job
+
+    def has(self, job_id: str) -> bool:
+        with self._lock:
+            return job_id in self._jobs
 
     def get(self, job_id: str) -> Job:
         with self._lock:

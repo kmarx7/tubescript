@@ -42,3 +42,10 @@ WHISPER_MODEL = os.environ.get("YTI_WHISPER_MODEL", "mlx-community/whisper-large
 WHISPER_MAX_DURATION_SEC = int(float(os.environ.get("YTI_WHISPER_MAX_MIN", "180")) * 60)
 # 완료·실패한 음성 인식 작업을 메모리에 보관하는 개수
 JOB_HISTORY_LIMIT = 20
+
+# 노트 만들기 (v3): Claude API
+NOTES_MODEL = os.environ.get("YTI_NOTES_MODEL", "claude-opus-5-5")
+NOTES_EFFORT = os.environ.get("YTI_NOTES_EFFORT", "medium")  # low | medium | high
+NOTES_MAX_TOKENS = 32000
+# 비용 표시용 단가 (USD / 100만 토큰). 모델을 바꾸면 함께 바꾼다.
+NOTES_PRICE_PER_MTOK = {"input": 4.0, "output": 20.0}

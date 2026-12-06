@@ -6,6 +6,8 @@ yt-dlp>=2025.1.1
 yt-dlp-ejs>=0.3.0
 # 음성 인식 (v2): Apple Silicon Mac 전용. 다른 환경에서는 설치를 건너뛰고 기능만 꺼진다.
 mlx-whisper>=0.4.3; sys_platform == "darwin" and platform_machine == "arm64"
+# 노트 만들기 (v3): Claude API
+anthropic>=2.17
 # 테스트
 pytest>=8.0
 httpx>=0.27

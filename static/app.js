@@ -9,9 +9,15 @@ const els = {
   refresh: $("#refresh-btn"), track: $("#track-select"), body: $("#body"),
   search: $("#search-input"), searchCount: $("#search-count"), copy: $("#copy-btn"),
   history: $("#history"), historyEmpty: $("#history-empty"), health: $("#health"), toast: $("#toast"),
+  searchGroup: $("#search-group"), transcriptActions: $("#transcript-actions"),
 };
 
-const state = { transcript: null, tracks: [], view: "paragraphs", url: "", busy: false, matchIndex: -1, asr: null };
+const state = {
+  transcript: null, tracks: [], view: "paragraphs", url: "", busy: false, matchIndex: -1, asr: null,
+  notes: null,              // /api/notes 응답 (현재 자막 기준)
+  noteKind: localStorage.getItem("yti.noteKind") || "lecture",
+  noteJobs: {},             // "영상|언어|자동|종류" → 진행 중 작업 스냅샷
+};
 const ASR = "whisper";
 const LANG_NAMES = { ko: "한국어", en: "영어", ja: "일본어", zh: "중국어" };
 
@@ -203,15 +209,20 @@ function render(cached) {
     a.href = `/api/export/${encodeURIComponent(t.video_id)}?${q}`;
   });
   renderBody();
+  loadNotes();
 }
 
 function extractorName(name) {
-  return { transcript_api: "youtube-transcript-api", ytdlp: "yt-dlp", whisper: "음성 인식(Whisper)" }[name] || name;
+  return { transcript_api: "youtube-transcript-api", ytdlp: "yt-dlp", whisper: "음성 인식(Whisper)", notes: "노트(Claude API)" }[name] || name;
 }
 
 function renderBody() {
   const t = state.transcript;
   if (!t) return;
+  const notesView = state.view === "notes";
+  els.searchGroup.hidden = notesView;
+  els.transcriptActions.hidden = notesView;
+  if (notesView) { renderNotes(); return; }
   const items = state.view === "segments"
     ? t.segments.map((s) => ({ start: s.start, text: s.text }))
     : t.paragraphs.map((p) => ({ start: p.start, text: p.text }));
@@ -251,6 +262,170 @@ function jumpToMatch(step) {
   els.searchCount.textContent = `${state.matchIndex + 1} / ${marks.length}`;
 }
 
+// ── 노트 (Claude) ───────────────────────────────────
+const noteKey = (t, kind) => `${t.video_id}|${t.language}|${t.is_generated ? 1 : 0}|${kind}`;
+const money = (usd) => (usd < 0.01 ? "1센트 미만" : `$${usd.toFixed(2)}`);
+
+async function loadNotes() {
+  const t = state.transcript;
+  if (!t) return;
+  const q = new URLSearchParams({ language: t.language, generated: String(t.is_generated) });
+  try {
+    const data = await api(`/api/notes/${encodeURIComponent(t.video_id)}?${q}`);
+    if (state.transcript !== t) return;  // 그 사이 다른 영상으로 바뀜
+    state.notes = data;
+  } catch { state.notes = null; }
+  if (state.view === "notes") renderNotes();
+}
+
+function currentNote() {
+  return state.notes?.notes.find((n) => n.kind === state.noteKind) || null;
+}
+
+function renderNotes() {
+  const t = state.transcript, info = state.notes;
+  els.body.className = "body is-notes";
+  if (!info) { els.body.innerHTML = `<p class="muted">노트 정보를 불러오는 중…</p>`; return; }
+  const kinds = info.kinds.map((k) =>
+    `<button type="button" role="radio" aria-checked="${k.kind === state.noteKind}" data-note-kind="${k.kind}">${escapeHtml(k.label)}</button>`).join("");
+  const label = info.kinds.find((k) => k.kind === state.noteKind)?.label || "";
+  const job = state.noteJobs[noteKey(t, state.noteKind)];
+  const note = currentNote();
+  let main;
+  if (job) {
+    main = `
+      <div class="note-status loading"><span class="spinner" aria-hidden="true"></span>
+        <span>${escapeHtml(label)} 노트를 쓰는 중</span><span class="asr-elapsed">${clock(job.elapsed_sec || 0)}</span></div>
+      ${job.partial ? `<div class="note-doc">${markdownToHtml(job.partial, t.video_id)}</div>` : `<p class="muted small">Claude가 스크립트 전체를 읽고 있습니다. 보통 30초~2분 걸립니다.</p>`}`;
+  } else if (note) {
+    main = `
+      <div class="note-meta">
+        <span>${escapeHtml(formatDate(note.created_at))} · ${escapeHtml(modelName(note.model))} · ${money(note.cost_usd)}</span>
+        <span class="note-actions">
+          <button type="button" class="btn" data-note-copy><svg class="icon"><use href="#i-copy"/></svg><span>노트 복사</span></button>
+          <a class="btn btn-quiet" download href="/api/notes/${encodeURIComponent(t.video_id)}/export?${new URLSearchParams({ language: t.language, generated: String(t.is_generated), kind: note.kind })}"><svg class="icon"><use href="#i-download"/></svg>Markdown</a>
+          <button type="button" class="btn-link" data-note-make="force"><svg class="icon"><use href="#i-refresh"/></svg>다시 만들기</button>
+        </span>
+      </div>
+      <div class="note-doc">${markdownToHtml(note.markdown, t.video_id)}</div>`;
+  } else if (info.available) {
+    const est = info.estimated_cost_usd;
+    main = `
+      <div class="note-empty">
+        <p>Claude가 스크립트 전체를 읽고 <b>${escapeHtml(label)}</b> 노트를 만듭니다.</p>
+        <p class="muted small">${state.noteKind === "english"
+          ? "핵심 표현마다 뜻·쓰임·예문을 정리하고, 따라 말하기 문장과 복습 퀴즈를 붙입니다."
+          : "강의 흐름대로 요점을 정리하고, 핵심 개념과 복습 질문을 붙입니다."}
+          ${est != null ? `예상 비용 약 ${money(est)}.` : ""} 만든 노트는 저장되어 다시 만들 때까지 비용이 들지 않습니다.</p>
+        <button type="button" class="btn btn-primary" data-note-make>노트 만들기</button>
+      </div>`;
+  } else {
+    main = `
+      <div class="note-empty">
+        <p>노트를 만들려면 Claude API 연결이 필요합니다.</p>
+        <p class="muted small">터미널에서 <code>ant auth login</code>으로 로그인하거나 <code>ANTHROPIC_API_KEY</code>를 설정한 뒤
+          서버를 다시 시작하세요. API 사용료는 Claude Console 계정에 청구됩니다 (claude.ai 구독과 별도).</p>
+      </div>`;
+  }
+  els.body.innerHTML = `
+    <div class="note-head">
+      <div class="segmented" role="radiogroup" aria-label="노트 종류">${kinds}</div>
+    </div>
+    ${main}`;
+}
+
+function modelName(id) {
+  return { "claude-opus-5-5": "Claude Opus 5.5", "claude-sonnet-5-5": "Claude Sonnet 5.5" }[id] || id;
+}
+
+async function makeNote(force) {
+  const t = state.transcript, kind = state.noteKind, key = noteKey(t, kind);
+  if (state.noteJobs[key]) return;
+  try {
+    const data = await api("/api/notes", {
+      method: "POST",
+      body: JSON.stringify({ video_id: t.video_id, language: t.language, is_generated: t.is_generated, kind, force_refresh: force }),
+    });
+    if (data.note) { await loadNotes(); return; }
+    let job = data.job;
+    state.noteJobs[key] = job;
+    while (job.status !== "done" && job.status !== "error") {
+      state.noteJobs[key] = job;
+      if (state.view === "notes" && state.transcript === t && state.noteKind === kind) renderNotes();
+      await new Promise((r) => setTimeout(r, 1000));
+      ({ job } = await api(`/api/jobs/${job.id}`));
+    }
+    delete state.noteJobs[key];
+    if (job.status === "error") throw job.error;
+    toast(`노트를 만들었습니다 · ${money(job.result.note.cost_usd)}`);
+  } catch (err) {
+    delete state.noteJobs[key];
+    if (state.transcript === t && state.view === "notes") {
+      showError(err);
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+  }
+  if (state.transcript === t) await loadNotes();
+}
+
+/** 노트용 작은 Markdown 렌더러: 제목, 목록, 인용, 굵게, 인라인 코드, [mm:ss] 링크만. */
+function markdownToHtml(md, videoId) {
+  const inline = (raw) => escapeHtml(raw)
+    .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\[((?:\d+:)?\d{1,2}:\d{2})\]/g, (m, ts) => {
+      const sec = ts.split(":").reduce((acc, n) => acc * 60 + Number(n), 0);
+      return `<a class="note-ts" href="https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}&t=${sec}s" target="_blank" rel="noopener">${ts}</a>`;
+    });
+  const out = [];
+  let list = null;  // "ul" | "ol"
+  const closeList = () => { if (list) { out.push(`</${list}>`); list = null; } };
+  for (const line of md.split("\n")) {
+    const trimmed = line.trim();
+    let m;
+    if (!trimmed) { closeList(); continue; }
+    if ((m = trimmed.match(/^(#{1,4})\s+(.*)$/))) {
+      closeList();
+      const level = Math.min(m[1].length + 1, 5);  // # → h2 (페이지 h1과 겹치지 않게)
+      out.push(`<h${level}>${inline(m[2])}</h${level}>`);
+    } else if ((m = trimmed.match(/^>\s?(.*)$/))) {
+      closeList(); out.push(`<blockquote>${inline(m[1])}</blockquote>`);
+    } else if ((m = line.match(/^(\s*)[-*]\s+(.*)$/))) {
+      if (list !== "ul") { closeList(); out.push("<ul>"); list = "ul"; }
+      out.push(`<li${m[1].length >= 2 ? ' class="sub"' : ""}>${inline(m[2])}</li>`);
+    } else if ((m = line.match(/^(\s*)\d+[.)]\s+(.*)$/))) {
+      if (list !== "ol") { closeList(); out.push("<ol>"); list = "ol"; }
+      out.push(`<li>${inline(m[2])}</li>`);
+    } else if (/^-{3,}$/.test(trimmed)) {
+      closeList(); out.push("<hr>");
+    } else {
+      closeList(); out.push(`<p>${inline(trimmed)}</p>`);
+    }
+  }
+  closeList();
+  return out.join("");
+}
+
+els.body.addEventListener("click", async (e) => {
+  const kindBtn = e.target.closest("[data-note-kind]");
+  if (kindBtn) {
+    state.noteKind = kindBtn.dataset.noteKind;
+    localStorage.setItem("yti.noteKind", state.noteKind);
+    renderNotes();
+    return;
+  }
+  const make = e.target.closest("[data-note-make]");
+  if (make) { clearStatus(); makeNote(make.dataset.noteMake === "force"); return; }
+  if (e.target.closest("[data-note-copy]")) {
+    const text = currentNote()?.markdown || "";
+    try { await navigator.clipboard.writeText(text); } catch {
+      const ta = Object.assign(document.createElement("textarea"), { value: text });
+      document.body.append(ta); ta.select(); document.execCommand("copy"); ta.remove();
+    }
+    toast(`노트를 복사했습니다 · ${text.length.toLocaleString("ko-KR")}자`);
+  }
+});
+
 // ── 기록·상태 ───────────────────────────────────────
 async function loadHistory() {
   try {
@@ -270,6 +445,7 @@ async function loadHealth() {
     state.asr = data.transcriber || null;
     const rows = [...data.extractors];
     if (state.asr) rows.push({ ...state.asr, note: state.asr.note || "자막 없는 영상용" });
+    if (data.notes) rows.push({ ...data.notes, name: "notes" });
     els.health.innerHTML = rows.map((e) => `
       <li><span class="dot ${e.available ? "" : "is-off"}" aria-hidden="true"></span>
         <span>${escapeHtml(extractorName(e.name))}${e.note ? `<span class="note">${escapeHtml(e.note)}</span>` : ""}</span>

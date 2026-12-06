@@ -64,9 +64,10 @@
             <div class="segmented" role="radiogroup" aria-label="보기 방식">
               <button type="button" role="radio" aria-checked="true" data-view="paragraphs">문단</button>
               <button type="button" role="radio" aria-checked="false" data-view="segments">타임스탬프</button>
+              <button type="button" role="radio" aria-checked="false" data-view="notes">노트</button>
             </div>
           </div>
-          <div class="tool-group">
+          <div class="tool-group" id="search-group">
             <div class="search">
               <svg class="icon"><use href="#i-search"/></svg>
               <label for="search-input" class="sr-only">본문 검색</label>
@@ -76,7 +77,7 @@
           </div>
         </div>
 
-        <div class="actions">
+        <div class="actions" id="transcript-actions">
           <button id="copy-btn" type="button" class="btn">
             <svg class="icon"><use href="#i-copy"/></svg><span>전체 복사</span>
           </button>

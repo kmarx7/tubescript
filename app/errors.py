@@ -178,6 +178,47 @@ class JobNotFoundError(AppError):
     default_message = "작업을 찾을 수 없습니다. 서버가 재시작되었을 수 있습니다. 다시 시도해 주세요."
 
 
+# ── 노트 (v3, Claude API) ──────────────────────────────────
+
+
+class NotCachedError(AppError):
+    code = "not_cached"
+    http_status = 404
+    pass_to_next = False
+    default_message = "먼저 자막을 가져온 뒤 노트를 만드세요."
+
+
+class NotesAuthError(AppError):
+    code = "notes_auth"
+    http_status = 503
+    pass_to_next = False
+    default_message = (
+        "Claude API 인증 정보가 없습니다. 터미널에서 'ant auth login'으로 로그인하거나 "
+        "ANTHROPIC_API_KEY를 설정한 뒤 서버를 다시 시작하세요. (README의 '노트 만들기' 참고)"
+    )
+
+
+class NotesCreditError(AppError):
+    code = "notes_credit"
+    http_status = 402
+    pass_to_next = False
+    default_message = "Claude API 크레딧이 부족합니다. Claude Console의 Billing에서 크레딧을 충전하세요."
+
+
+class NotesRefusedError(AppError):
+    code = "notes_refused"
+    http_status = 422
+    pass_to_next = False
+    default_message = "Claude가 이 내용으로 노트를 만들지 않았습니다. 다른 노트 종류로 시도해 보세요."
+
+
+class NotesFailedError(AppError):
+    code = "notes_failed"
+    http_status = 502
+    pass_to_next = False
+    default_message = "노트를 만들지 못했습니다. 잠시 후 다시 시도하세요. 계속되면 data/app.log를 확인하세요."
+
+
 @dataclass
 class Attempt:
     extractor: str

@@ -38,6 +38,29 @@ YouTube 영상 주소를 넣으면 자막을 가져와 문단으로 정리해 �
 - 기본 한도는 180분 영상입니다. 바꾸려면 `YTI_WHISPER_MAX_MIN=240 ./start.sh`. 모델을 바꾸려면 `YTI_WHISPER_MODEL=mlx-community/whisper-large-v3-mlx ./start.sh` (더 정확하지만 느림).
 - 음성 인식 결과에는 사람이 단 자막보다 오탈자가 있을 수 있습니다. 특히 고유명사와 전문 용어를 확인하세요.
 
+## 노트 만들기 (Claude)
+
+자막을 가져온 뒤 보기 전환에서 **노트**를 고르면, Claude가 스크립트 전체를 읽고 학습 노트를 만듭니다.
+
+- **강의 요점 정리**: 핵심 요약 → 강의 흐름대로 소주제별 요점(시각 표시) → 핵심 개념 → 복습 질문
+- **영어 회화 표현 정리**: 표현마다 뜻·쓰임·예문(한국어 번역) → 문법·패턴 → 발음·뉘앙스 팁 → 따라 말하기 → 복습 퀴즈
+- 노트 속 `00:21` 같은 시각을 누르면 그 시점부터 YouTube가 열립니다. 노트는 복사하거나 Markdown으로 내려받을 수 있습니다.
+- 만든 노트는 저장됩니다. 같은 노트를 다시 열 때는 비용이 들지 않고, **다시 만들기**를 누를 때만 새로 요청합니다.
+
+**처음 한 번 설정 (Claude API 연결)**
+
+```bash
+brew install anthropics/tap/ant
+ant auth login        # 브라우저에서 Claude Console 계정으로 승인 (또는 ANTHROPIC_API_KEY 설정)
+```
+
+그다음 서버를 다시 시작하면 오른쪽 "추출기 상태"의 **노트(Claude API)** 가 초록색이 됩니다.
+
+- API 사용료는 **Claude Console 계정**에 청구됩니다. claude.ai 구독과는 별도입니다 (Max·Team 등 일부 요금제는 월 API 크레딧을 받을 수 있습니다).
+- 비용 감: 기본 모델 Claude Opus 5.5 기준, 10분 강의 노트 한 편에 대략 $0.05~0.15, 1시간 강의는 $0.2~0.5 정도입니다. 만들기 전에 화면에 예상 비용이 나오고, 만든 뒤에는 실제 비용이 표시됩니다.
+- 모델·생각 깊이 바꾸기: `YTI_NOTES_MODEL=claude-sonnet-5-5 ./start.sh` (더 저렴), `YTI_NOTES_EFFORT=high ./start.sh` (더 꼼꼼, 더 느림). 모델을 바꾸면 `app/config.py`의 `NOTES_PRICE_PER_MTOK`도 맞춰 주세요.
+- 스크립트는 노트를 만들 때만 Anthropic으로 전송됩니다. 자막 추출과 음성 인식은 계속 이 Mac 안에서만 이뤄집니다.
+
 지원하는 주소: `youtube.com/watch?v=…`, `youtu.be/…`, `youtube.com/shorts/…`, `youtube.com/live/…`, `youtube.com/embed/…`, `m.youtube.com/watch?v=…`, 또는 11자 영상 ID. 재생목록 주소는 v1에서 지원하지 않습니다.
 
 ## 업데이트
@@ -62,6 +85,8 @@ YouTube가 구조를 바꾸면 추출이 갑자기 실패할 수 있습니다. �
 | "연령 제한 또는 회원 전용 영상" | 로그인이 필요한 영상은 v1에서 지원하지 않습니다. |
 | 오른쪽 "추출기 상태"에 빨간 점 | 해당 라이브러리가 없거나 강제 실패 설정이 켜진 상태입니다. `./update.sh` 실행 |
 | yt-dlp에서 "JS 런타임 없음" | `brew install deno` 후 서버를 재시작합니다. |
+| "Claude API 인증 정보가 없습니다" | `ant auth login` 후 서버 재시작. 키를 쓰려면 `ANTHROPIC_API_KEY=… ./start.sh` |
+| "Claude API 크레딧이 부족합니다" | Claude Console → Billing에서 충전합니다. 다시 로그인해도 해결되지 않습니다. |
 | 그 밖의 오류 | 화면의 "자세히"를 펼치고 `data/app.log`를 확인합니다. |
 
 ## 구조

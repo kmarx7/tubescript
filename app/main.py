@@ -13,12 +13,13 @@ from pydantic import BaseModel, Field
 
 from app import config
 from app.cache import Cache
-from app.errors import AppError
+from app.errors import AppError, NotCachedError
 from app.extractors.oembed import fetch_oembed
 from app.extractors.registry import build_chain
 from app.extractors.whisper import WhisperTranscriber
 from app.formatters import FORMATS, filename, render
-from app.jobs import JobManager
+from app.jobs import JobManager, JobReporter
+from app.notes import NOTE_KINDS, NoteWriter, estimate_cost, kind_label
 from app.service import TranscriptService
 from app.track_select import original_language
 
@@ -43,6 +44,9 @@ cache = Cache(config.DB_PATH)
 transcriber = WhisperTranscriber(config.WHISPER_MODEL, config.WHISPER_MAX_DURATION_SEC)
 service = TranscriptService(cache, chain, fetch_oembed, transcriber)
 jobs = JobManager(keep=config.JOB_HISTORY_LIMIT)
+note_writer = NoteWriter()
+# 노트는 음성 인식과 다른 줄에서 돈다 (서로 기다리지 않게)
+note_jobs = JobManager(keep=config.JOB_HISTORY_LIMIT)
 
 
 class TracksRequest(BaseModel):
@@ -61,6 +65,14 @@ class TranscribeRequest(BaseModel):
     url: str = Field(min_length=1, max_length=500)
     # None = 자동 감지. 한국어 설명과 영어 예문이 섞인 강의는 "ko" 권장
     language: str | None = Field(default=None, pattern="^(ko|en)$")
+
+
+class NoteRequest(BaseModel):
+    video_id: str = Field(min_length=11, max_length=11)
+    language: str = Field(min_length=1, max_length=20)
+    is_generated: bool
+    kind: str = Field(pattern="^(lecture|english)$")
+    force_refresh: bool = False
 
 
 @app.exception_handler(AppError)
@@ -116,7 +128,79 @@ def api_transcribe(body: TranscribeRequest) -> dict:
 
 @app.get("/api/jobs/{job_id}")
 def api_job(job_id: str) -> dict:
-    return {"job": jobs.snapshot(job_id)}
+    manager = note_jobs if note_jobs.has(job_id) else jobs
+    return {"job": manager.snapshot(job_id)}
+
+
+# ── 노트 (v3) ───────────────────────────────────────────
+
+
+def _transcript_or_404(video_id: str, language: str, is_generated: bool):
+    transcript = cache.get(video_id, language, is_generated)
+    if transcript is None:
+        raise NotCachedError()
+    return transcript
+
+
+@app.get("/api/notes/{video_id}")
+def api_notes(video_id: str, language: str = Query(max_length=20), generated: bool = Query()) -> dict:
+    """이 자막으로 만든 노트 목록과, 아직 없는 종류의 예상 비용."""
+    transcript = cache.get(video_id, language, generated)
+    ok, info = note_writer.is_available()
+    return {
+        "available": ok,
+        "note": info,
+        "kinds": [{"kind": k, "label": kind_label(k)} for k in NOTE_KINDS],
+        "estimated_cost_usd": estimate_cost(transcript) if transcript else None,
+        "notes": cache.notes_for(video_id, language, generated),
+    }
+
+
+@app.post("/api/notes", status_code=202)
+def api_make_note(body: NoteRequest) -> dict:
+    """노트를 만든다. 이미 있으면 바로 돌려주고, 없으면 작업을 시작한다."""
+    log.info("POST /api/notes %s lang=%s gen=%s kind=%s force=%s",
+             body.video_id, body.language, body.is_generated, body.kind, body.force_refresh)
+    if not body.force_refresh:
+        hit = cache.get_note(body.video_id, body.language, body.is_generated, body.kind)
+        if hit:
+            return {"note": hit, "job": None}
+    transcript = _transcript_or_404(body.video_id, body.language, body.is_generated)
+
+    def work(reporter: JobReporter) -> dict:
+        reporter.stage("writing")
+        note = note_writer.write(transcript, body.kind, reporter.text).to_dict()
+        cache.put_note(note)
+        return {"note": note}
+
+    key = f"{body.video_id}|{body.language}|{int(body.is_generated)}|{body.kind}"
+    job = note_jobs.submit(key, work)
+    return {"note": None, "job": note_jobs.snapshot(job.id)}
+
+
+@app.get("/api/notes/{video_id}/export")
+def api_export_note(
+    video_id: str,
+    language: str = Query(max_length=20),
+    generated: bool = Query(),
+    kind: str = Query(pattern="^(lecture|english)$"),
+) -> Response:
+    note = cache.get_note(video_id, language, generated, kind)
+    if note is None:
+        return JSONResponse(
+            status_code=404,
+            content={"error": {"code": "not_found", "message": "아직 만든 노트가 없습니다.", "detail": ""}},
+        )
+    transcript = cache.get(video_id, language, generated)
+    title = (transcript.title if transcript else "") or video_id
+    safe = "".join(c for c in title if c not in '\\/:*?"<>|').strip()[:60] or video_id
+    name = f"{safe} - {kind_label(kind)}.md"
+    body = f"{note['markdown']}\n\n---\n출처: https://www.youtube.com/watch?v={video_id}\n"
+    return Response(
+        content=body,
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": f"attachment; filename=\"note.md\"; filename*=UTF-8''{quote(name)}"},
+    )
 
 
 @app.get("/api/export/{video_id}")
@@ -163,6 +247,7 @@ def api_health() -> dict:
             }
         )
     asr_ok, asr_info = transcriber.is_available()
+    notes_ok, notes_info = note_writer.is_available()
     return {
         "status": "ok",
         "python": platform.python_version(),
@@ -174,6 +259,12 @@ def api_health() -> dict:
             "note": None if asr_ok else asr_info,
             "model": transcriber.model,
             "max_duration_min": config.WHISPER_MAX_DURATION_SEC // 60,
+        },
+        "notes": {
+            "name": "notes",
+            "available": notes_ok,
+            "version": notes_info if notes_ok else None,
+            "note": None if notes_ok else notes_info,
         },
         "language_priority": config.LANGUAGE_PRIORITY,
         "min_request_interval_sec": config.MIN_REQUEST_INTERVAL_SEC,

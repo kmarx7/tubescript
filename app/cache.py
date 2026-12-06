@@ -19,6 +19,15 @@ CREATE TABLE IF NOT EXISTS transcripts (
     PRIMARY KEY (video_id, language, is_generated)
 );
 CREATE INDEX IF NOT EXISTS idx_transcripts_fetched ON transcripts(fetched_at DESC);
+CREATE TABLE IF NOT EXISTS notes (
+    video_id     TEXT NOT NULL,
+    language     TEXT NOT NULL,
+    is_generated INTEGER NOT NULL,
+    kind         TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    created_at   TEXT NOT NULL,
+    PRIMARY KEY (video_id, language, is_generated, kind)
+);
 CREATE TABLE IF NOT EXISTS tracks (
     video_id     TEXT PRIMARY KEY,
     payload_json TEXT NOT NULL,
@@ -85,6 +94,32 @@ class Cache:
                 (limit,),
             ).fetchall()
         return [{**dict(r), "is_generated": bool(r["is_generated"])} for r in rows]
+
+    # ── 노트 (v3) ─────────────────────────────────────────
+
+    def get_note(self, video_id: str, language: str, is_generated: bool, kind: str) -> dict | None:
+        row = self._one(
+            "SELECT payload_json FROM notes WHERE video_id=? AND language=? AND is_generated=? AND kind=?",
+            (video_id, language, int(is_generated), kind),
+        )
+        return json.loads(row["payload_json"]) if row else None
+
+    def notes_for(self, video_id: str, language: str, is_generated: bool) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT payload_json FROM notes WHERE video_id=? AND language=? AND is_generated=? ORDER BY created_at",
+                (video_id, language, int(is_generated)),
+            ).fetchall()
+        return [json.loads(r["payload_json"]) for r in rows]
+
+    def put_note(self, note: dict) -> None:
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO notes VALUES (?, ?, ?, ?, ?, ?)",
+                (note["video_id"], note["language"], int(note["is_generated"]), note["kind"],
+                 json.dumps(note, ensure_ascii=False), note["created_at"]),
+            )
+            self._conn.commit()
 
     # ── 트랙 목록 (YouTube 재요청을 줄이기 위해) ─────────────────
 
