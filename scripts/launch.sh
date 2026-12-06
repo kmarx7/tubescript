@@ -20,7 +20,8 @@ nohup ./start.sh </dev/null >"$LOG" 2>&1 &
 # 처음 실행(의존성 설치)은 몇 분 걸릴 수 있다: 최대 5분 기다린다
 for _ in $(seq 1 300); do
   curl -fs "$URL/api/health" >/dev/null 2>&1 && exit 0
-  if ! pgrep -f "uvicorn app.main:app" >/dev/null && ! pgrep -f "$PROJECT/start.sh|\./start.sh|pip install" >/dev/null; then
+  # 이 프로젝트의 서버·설치 과정만 본다 (다른 프로젝트의 uvicorn과 헷갈리지 않게)
+  if ! pgrep -f "$PROJECT/.venv/bin/(uvicorn|pip)" >/dev/null && ! pgrep -f "$PROJECT/start.sh|\./start.sh" >/dev/null; then
     break
   fi
   sleep 1
