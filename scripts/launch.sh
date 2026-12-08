@@ -8,8 +8,21 @@ export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 PORT="${YTI_PORT:-8765}"
 URL="http://127.0.0.1:${PORT}"
 
-if curl -fs "$URL/api/health" >/dev/null 2>&1; then
+# 화면이 끝까지 오는지 본다. 오래 켜 둔 서버는 macOS 문서 폴더 접근 권한을 잃을 수 있는데,
+# 그때도 /api/health는 200이라 health만 보면 빈 화면을 열게 된다.
+page_ok() { curl -fs -m 10 "$URL/" 2>/dev/null | grep -q '</html>'; }
+
+if page_ok; then
   open "$URL"; exit 0
+fi
+
+# 떠 있지만 화면을 못 주는 서버면 끄고 새로 켠다 (이 프로젝트의 서버만)
+SERVER="$PROJECT/.venv/bin/uvicorn"
+if pgrep -f "$SERVER" >/dev/null; then
+  pkill -f "$SERVER"
+  for _ in $(seq 1 20); do pgrep -f "$SERVER" >/dev/null || break; sleep 0.5; done
+  pkill -9 -f "$SERVER"
+  sleep 0.5
 fi
 
 mkdir -p data
@@ -19,7 +32,7 @@ nohup ./start.sh </dev/null >"$LOG" 2>&1 &
 
 # 처음 실행(의존성 설치)은 몇 분 걸릴 수 있다: 최대 5분 기다린다
 for _ in $(seq 1 300); do
-  curl -fs "$URL/api/health" >/dev/null 2>&1 && exit 0
+  page_ok && exit 0
   # 이 프로젝트의 서버·설치 과정만 본다 (다른 프로젝트의 uvicorn과 헷갈리지 않게)
   if ! pgrep -f "$PROJECT/.venv/bin/(uvicorn|pip)" >/dev/null && ! pgrep -f "$PROJECT/start.sh|\./start.sh" >/dev/null; then
     break

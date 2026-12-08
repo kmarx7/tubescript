@@ -101,6 +101,7 @@ YouTube가 구조를 바꾸면 추출이 갑자기 실패할 수 있습니다. �
 | yt-dlp에서 "JS 런타임 없음" | `brew install deno` 후 서버를 재시작합니다. |
 | "Claude API 인증 정보가 없습니다" | `ant auth login` 후 서버 재시작. 키를 쓰려면 `ANTHROPIC_API_KEY=… ./start.sh` |
 | "Claude API 크레딧이 부족합니다" | Claude Console → Billing에서 충전합니다. 다시 로그인해도 해결되지 않습니다. |
+| 며칠 켜 둔 뒤 화면이 비거나 안 열림 | 서버가 문서 폴더 접근 권한을 잃은 상태입니다. 바탕화면 아이콘을 다시 누르면 서버를 새로 켭니다. |
 | 그 밖의 오류 | 화면의 "자세히"를 펼치고 `data/app.log`를 확인합니다. |
 
 ## 구조
