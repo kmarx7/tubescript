@@ -193,3 +193,28 @@ def test_10_whisper_refuses_long_video_before_download(tmp_path: Path) -> None:
     with pytest.raises(VideoTooLongError):
         svc.transcribe(V["no_captions"]["id"], None, reporter)
     assert not list(tmp_path.glob("**/*.m4a"))
+
+
+def test_11_playlist_listing_and_two_videos(service: TranscriptService) -> None:
+    import threading
+
+    from app.extractors.playlist import fetch_playlist
+    from app.jobs import Job, JobReporter
+    from app.playlist import PlaylistService
+    from tests.live_videos import LIVE_PLAYLIST
+
+    playlists = PlaylistService(service.cache, service, fetch_playlist)
+    listing = playlists.open(f"https://www.youtube.com/playlist?list={LIVE_PLAYLIST}")
+    assert listing["title"] and len(listing["items"]) >= 5 and listing["items"][0]["duration_sec"] > 0
+    ids = [i["video_id"] for i in listing["items"][:2]]
+    out = playlists.fetch_batch(ids, JobReporter(Job("live", LIVE_PLAYLIST), threading.Lock()))
+    assert out["fetched"] == 2 and out["stopped"] is None
+    assert len(playlists.transcripts(LIVE_PLAYLIST)[1]) == 2
+
+
+def test_12_missing_playlist_is_explained() -> None:
+    from app.errors import PlaylistUnavailableError
+    from app.extractors.playlist import fetch_playlist
+
+    with pytest.raises(PlaylistUnavailableError):
+        fetch_playlist("PLzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz1", 5)

@@ -71,6 +71,11 @@ class TranscriptService:
         # 동시 요청은 하나만 처리한다 (집 IP 보호)
         self._lock = threading.Lock()
 
+    @property
+    def youtube_lock(self) -> threading.Lock:
+        """재생목록 조회처럼 이 서비스 밖에서 YouTube에 요청할 때도 같은 lock을 쓴다."""
+        return self._lock
+
     def tracks(self, url: str, force_refresh: bool = False) -> TrackListing:
         video_id = parse_video_id(url)
         with self._lock:

@@ -10,6 +10,8 @@ const els = {
   search: $("#search-input"), searchCount: $("#search-count"), copy: $("#copy-btn"),
   history: $("#history"), historyEmpty: $("#history-empty"), health: $("#health"), toast: $("#toast"),
   searchGroup: $("#search-group"), transcriptActions: $("#transcript-actions"),
+  playlist: $("#playlist"), back: $("#back-btn"), openList: $("#open-list-btn"),
+  playlists: $("#playlists"), playlistsSection: $("#playlists-section"),
 };
 
 const state = {
@@ -18,6 +20,10 @@ const state = {
   noteKind: localStorage.getItem("yti.noteKind") || "lecture",
   noteJobs: {},             // "영상|언어|자동|종류" → 진행 중 작업 스냅샷
 };
+state.playlist = null;      // /api/playlist 응답의 playlist
+state.batchMax = 30;
+state.picked = new Set();   // 가져오려고 고른 영상
+state.batch = null;         // 진행 중인 재생목록 작업 { playlistId, job }
 const ASR = "whisper";
 const LANG_NAMES = { ko: "한국어", en: "영어", ja: "일본어", zh: "중국어" };
 
@@ -190,7 +196,12 @@ async function startTranscribe(url, language) {
 function render(cached) {
   const t = state.transcript;
   els.empty.hidden = true;
+  els.playlist.hidden = true;
   els.result.hidden = false;
+  const inList = state.playlist?.items.some((i) => i.video_id === t.video_id);
+  els.back.hidden = !inList;
+  if (inList) els.back.textContent = `← ${state.playlist.title}`;
+  els.openList.hidden = inList || !listIdOf(state.url);
   els.thumb.src = `https://i.ytimg.com/vi/${t.video_id}/hqdefault.jpg`;
   els.thumbLink.href = t.url;
   els.title.textContent = t.title || t.video_id;
@@ -426,6 +437,248 @@ els.body.addEventListener("click", async (e) => {
   }
 });
 
+// ── 재생목록 ────────────────────────────────────────
+const SEC_PER_VIDEO = 13;  // 간격(5~8초)과 요청 시간(약 6초)을 더한 실측 어림값
+const isPlaylistUrl = (url) => /youtube\.com\/playlist\b/i.test(url);
+/** 영상 주소에 붙은 재생목록 ID. 믹스(RD)와 개인 목록(WL, LL)은 열 수 없으므로 뺀다. */
+function listIdOf(url) {
+  const id = url.match(/[?&]list=([\w-]+)/)?.[1];
+  return id && !/^(RD|WL$|LL$)/.test(id) ? id : null;
+}
+const playlistUrl = (id) => `https://www.youtube.com/playlist?list=${id}`;
+const runningHere = () => Boolean(state.batch && state.batch.playlistId === state.playlist?.playlist_id);
+
+async function openPlaylist(url, force = false) {
+  if (state.busy) return;
+  setBusy(true);
+  els.result.hidden = true;
+  els.empty.hidden = true;
+  els.playlist.hidden = true;
+  showLoading("재생목록을 읽는 중…");
+  try {
+    const data = await api("/api/playlist", { method: "POST", body: JSON.stringify({ url, force_refresh: force }) });
+    state.playlist = data.playlist;
+    state.batchMax = data.batch_max;
+    pickNext();
+    clearStatus();
+    renderPlaylist();
+    loadPlaylists();
+    if (data.job && !state.batch) watchBatch(data.playlist.playlist_id, data.job);
+  } catch (err) {
+    showError(err);
+  } finally {
+    setBusy(false);
+  }
+}
+
+/** 아직 안 가져온 영상을 앞에서부터 한도만큼 고른다. */
+function pickNext() {
+  state.picked = new Set(state.playlist.items.filter((i) => i.status === "none").slice(0, state.batchMax).map((i) => i.video_id));
+}
+
+const ITEM_STATUS = { done: "가져옴", queued: "대기 중", fetching: "가져오는 중", none: "" };
+const ITEM_ERRORS = { no_transcript: "자막 없음", video_unavailable: "볼 수 없는 영상", restricted_video: "로그인 필요" };
+const itemStatus = (i) => (i.status === "failed" ? ITEM_ERRORS[i.error?.code] || "실패" : ITEM_STATUS[i.status] || "");
+
+function renderPlaylist() {
+  const p = state.playlist;
+  els.playlist.hidden = false;
+  els.playlist.innerHTML = `
+    <h2 id="pl-title" class="video-title">${escapeHtml(p.title)}</h2>
+    <p class="video-sub"><span id="pl-count"></span></p>
+    <p class="video-cache">
+      <a href="${escapeHtml(p.url)}" target="_blank" rel="noopener">YouTube에서 보기</a>
+      <button type="button" class="btn-link" data-pl="refresh"><svg class="icon"><use href="#i-refresh"/></svg>목록 새로 읽기</button>
+    </p>
+    ${p.total > p.items.length ? `<p class="muted small">전체 ${p.total}편 중 볼 수 있는 ${p.items.length}편을 보여 줍니다.</p>` : ""}
+    <div id="pl-panel" class="pl-panel" aria-live="polite"></div>
+    <ol class="pl-items">${p.items.map((i, n) => `
+      <li data-vid="${escapeHtml(i.video_id)}">
+        <input type="checkbox" aria-label="${escapeHtml(i.title)} 고르기">
+        <span class="pl-num">${n + 1}</span>
+        <button type="button" class="pl-open">${escapeHtml(i.title || i.video_id)}</button>
+        <span class="pl-status"></span>
+        <span class="pl-dur">${i.duration_sec ? clock(i.duration_sec) : ""}</span>
+      </li>`).join("")}</ol>`;
+  updatePlaylist();
+}
+
+/** 줄을 다시 만들지 않고 상태만 고친다 (스크롤과 포커스 유지). */
+function updatePlaylist() {
+  const p = state.playlist;
+  if (!p || els.playlist.hidden) return;
+  const running = runningHere();
+  const byId = new Map(p.items.map((i) => [i.video_id, i]));
+  els.playlist.querySelectorAll(".pl-items li").forEach((li) => {
+    const item = byId.get(li.dataset.vid), box = li.querySelector("input"), status = li.querySelector(".pl-status");
+    li.dataset.status = item.status;
+    box.checked = state.picked.has(item.video_id);
+    box.disabled = running || item.status === "done";
+    status.textContent = itemStatus(item);
+    status.title = item.error?.message || "";
+  });
+  const done = p.items.filter((i) => i.status === "done").length;
+  $("#pl-count").textContent = [p.channel, `${p.items.length}편 중 ${done}편 가져옴`].filter(Boolean).join(" · ");
+  renderPanel(done);
+}
+
+function renderPanel(done) {
+  const p = state.playlist, n = state.picked.size, panel = $("#pl-panel");
+  const downloads = done ? `
+    <div class="pl-downloads"><span class="actions-label"><svg class="icon"><use href="#i-download"/></svg>가져온 ${done}편을 파일 하나로</span>
+      <a class="btn btn-quiet" download href="/api/playlists/${encodeURIComponent(p.playlist_id)}/export?format=md">Markdown</a>
+      <a class="btn btn-quiet" download href="/api/playlists/${encodeURIComponent(p.playlist_id)}/export?format=txt">TXT</a></div>` : "";
+  let html;
+  if (runningHere()) {
+    const job = state.batch.job, all = Object.values(job.items || {});
+    const finished = all.filter((i) => i.status === "done" || i.status === "failed").length;
+    const pct = all.length ? Math.round((finished / all.length) * 100) : 0;
+    const label = job.cancelling ? "하던 영상까지만 마치고 멈춥니다" : job.status === "queued" ? "다른 재생목록이 끝나기를 기다리는 중" : `가져오는 중 · ${finished}/${all.length}편`;
+    html = `
+      <div class="loading"><span class="spinner" aria-hidden="true"></span><span>${label}</span>
+        <button type="button" class="btn pl-stop" data-pl="stop" ${job.cancelling ? "disabled" : ""}>멈추기</button></div>
+      <div class="progress" role="progressbar" aria-label="재생목록 가져오기" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><span style="width:${pct}%"></span></div>
+      <p class="asr-hint muted small">YouTube가 막지 않도록 영상마다 5~8초씩 쉽니다. 이 탭을 닫아도 서버가 켜져 있으면 계속합니다.</p>`;
+  } else {
+    const left = p.items.some((i) => i.status === "none");
+    const stop = p.stopNote ? `<p class="pl-note">${escapeHtml(p.stopNote)}</p>` : "";
+    const start = n || left ? `
+      <div class="pl-start">
+        <button type="button" class="btn btn-primary" data-pl="start" ${n ? "" : "disabled"}>${n ? `${n}편 가져오기` : "영상을 고르세요"}</button>
+        ${n ? `<span class="muted small">약 ${Math.max(1, Math.round((n * SEC_PER_VIDEO) / 60))}분</span>` : ""}
+        <button type="button" class="btn-link" data-pl="${n ? "none" : "next"}">${n ? "모두 해제" : `안 가져온 영상 고르기`}</button>
+      </div>
+      <p class="asr-hint muted small">한 번에 ${state.batchMax}편까지 가져옵니다. 나머지는 끝난 뒤 이어서 가져오세요.</p>` : `<p class="pl-note">가져올 수 있는 영상을 모두 가져왔습니다.</p>`;
+    html = stop + start;
+  }
+  html += downloads;
+  if (panel._html !== html) {  // 바뀔 때만 다시 그린다 (누르려던 버튼이 사라지지 않게)
+    const focused = panel.contains(document.activeElement) ? document.activeElement.dataset.pl : null;
+    panel.innerHTML = panel._html = html;
+    if (focused) panel.querySelector("[data-pl]")?.focus();
+  }
+}
+
+function applyBatch(playlistId, job) {
+  if (state.playlist?.playlist_id !== playlistId) return;
+  for (const item of state.playlist.items) {
+    const now = job.items?.[item.video_id];
+    if (now) { item.status = now.status; item.error = now.error; }
+  }
+}
+
+function stopNote(r) {
+  if (r.stopped === "blocked") return `YouTube가 요청을 잠시 막아서 멈췄습니다. 30분쯤 뒤에 남은 ${r.remaining}편을 이어서 가져오세요.`;
+  if (r.stopped === "errors") return `연달아 실패해서 멈췄습니다. 인터넷 연결을 확인하고 다시 시도하세요. (${r.error?.message || "알 수 없는 오류"})`;
+  if (r.stopped === "cancelled") return `멈췄습니다. 남은 ${r.remaining}편은 언제든 이어서 가져올 수 있습니다.`;
+  return r.failed ? `${r.fetched}편을 가져왔고 ${r.failed}편은 가져오지 못했습니다. 자막 없는 영상은 제목을 눌러 음성 인식으로 받아 적을 수 있습니다.` : "";
+}
+
+async function startBatch() {
+  const p = state.playlist, ids = [...state.picked];
+  if (!ids.length || state.batch) { if (state.batch) toast("다른 재생목록을 가져오는 중입니다"); return; }
+  p.stopNote = "";
+  try {
+    const { job } = await api(`/api/playlists/${encodeURIComponent(p.playlist_id)}/fetch`, { method: "POST", body: JSON.stringify({ video_ids: ids }) });
+    watchBatch(p.playlist_id, job);
+  } catch (err) { showError(err); }
+}
+
+async function watchBatch(playlistId, job) {
+  state.batch = { playlistId, job };
+  let error = null;
+  try {
+    while (job.status !== "done" && job.status !== "error") {
+      state.batch.job = job;
+      applyBatch(playlistId, job);
+      if (runningHere() && Object.keys(job.items || {}).length) {  // 새로 고친 뒤에도 이번에 가져오는 영상만 체크
+        state.picked = new Set(Object.keys(job.items).filter((id) => job.items[id].status !== "done"));
+      }
+      updatePlaylist();
+      await new Promise((r) => setTimeout(r, 1000));
+      ({ job } = await api(`/api/jobs/${job.id}`));
+    }
+    if (job.status === "error") error = job.error;
+  } catch (err) { error = err; }
+  state.batch = null;
+  applyBatch(playlistId, job);
+  if (state.playlist?.playlist_id === playlistId) {
+    for (const i of state.playlist.items) if (i.status === "queued" || i.status === "fetching") i.status = "none";
+    state.playlist.stopNote = error ? error.message : stopNote(job.result);
+    const left = state.playlist.items.filter((i) => i.status === "none" && job.items?.[i.video_id]);
+    if (left.length) state.picked = new Set(left.map((i) => i.video_id));  // 멈췄으면 고른 것 중 남은 영상만
+    else pickNext();
+    updatePlaylist();
+  }
+  if (!error) toast(`재생목록에서 ${job.result.fetched}편을 가져왔습니다`);
+  loadHistory();
+  loadPlaylists();
+}
+
+els.playlist.addEventListener("click", async (e) => {
+  const open = e.target.closest(".pl-open");
+  if (open) {
+    const id = open.closest("li").dataset.vid;
+    els.playlist.hidden = true;
+    window.scrollTo({ top: 0 });
+    await loadTranscript({ url: id });
+    if (!els.status.hidden) showBackInStatus();  // 자막 없음·오류여도 목록으로 돌아갈 수 있게
+    return;
+  }
+  const action = e.target.closest("[data-pl]")?.dataset.pl;
+  if (action === "start") startBatch();
+  if (action === "refresh") openPlaylist(state.playlist.url, true);
+  if (action === "none") { state.picked.clear(); updatePlaylist(); }
+  if (action === "next") { pickNext(); updatePlaylist(); }
+  if (action === "stop" && state.batch) {
+    try {
+      const { job } = await api(`/api/jobs/${state.batch.job.id}/cancel`, { method: "POST" });
+      if (state.batch) { state.batch.job = job; updatePlaylist(); }
+    } catch (err) { toast(err.message); }
+  }
+});
+
+els.playlist.addEventListener("change", (e) => {
+  const li = e.target.closest(".pl-items li");
+  if (!li) return;
+  if (!e.target.checked) state.picked.delete(li.dataset.vid);
+  else if (state.picked.size >= state.batchMax) toast(`한 번에 ${state.batchMax}편까지 고를 수 있습니다`);
+  else state.picked.add(li.dataset.vid);
+  updatePlaylist();
+});
+
+function showBackInStatus() {
+  const btn = Object.assign(document.createElement("button"), { type: "button", className: "btn-link back", textContent: `← ${state.playlist.title}` });
+  btn.addEventListener("click", backToPlaylist);
+  els.status.prepend(btn);
+}
+
+/** 목록으로 돌아간다. 그 사이 한 편을 새로 가져왔을 수 있어 저장된 목록을 다시 읽는다 (YouTube 요청 없음). */
+function backToPlaylist() { openPlaylist(state.playlist.url); window.scrollTo({ top: 0 }); }
+
+els.back.addEventListener("click", backToPlaylist);
+els.openList.addEventListener("click", () => openPlaylist(playlistUrl(listIdOf(state.url))));
+
+async function loadPlaylists() {
+  try {
+    const { items } = await api("/api/playlists");
+    els.playlistsSection.hidden = !items.length;
+    els.playlists.innerHTML = items.slice(0, 8).map((p) => `
+      <li><button type="button" data-list="${escapeHtml(p.playlist_id)}">
+        <span class="h-title">${escapeHtml(p.title)}</span>
+        <span class="h-sub">${p.total}편 중 ${p.done}편 가져옴</span>
+      </button></li>`).join("");
+  } catch { /* 목록 실패는 조용히 무시 */ }
+}
+
+els.playlists.addEventListener("click", (e) => {
+  const btn = e.target.closest("button[data-list]");
+  if (!btn || state.busy) return;
+  els.input.value = playlistUrl(btn.dataset.list);
+  openPlaylist(els.input.value);
+  window.scrollTo({ top: 0 });
+});
+
 // ── 기록·상태 ───────────────────────────────────────
 async function loadHistory() {
   try {
@@ -463,7 +716,9 @@ els.form.addEventListener("submit", (e) => {
   // 새 영상을 요청하면 이전 결과를 숨긴다 (오류가 이전 영상의 것처럼 보이지 않도록)
   els.result.hidden = true;
   els.empty.hidden = true;
-  loadTranscript({ url });
+  els.playlist.hidden = true;
+  if (isPlaylistUrl(url)) openPlaylist(url);
+  else loadTranscript({ url });
 });
 
 els.input.addEventListener("paste", () => {
@@ -514,12 +769,14 @@ els.copy.addEventListener("click", async () => {
 
 els.history.addEventListener("click", (e) => {
   const btn = e.target.closest("button[data-id]");
-  if (!btn) return;
+  if (!btn || state.busy) return;
+  els.playlist.hidden = true;
   els.input.value = `https://www.youtube.com/watch?v=${btn.dataset.id}`;
   loadTranscript({ url: btn.dataset.id, language: btn.dataset.lang, isGenerated: btn.dataset.gen === "1" });
   window.scrollTo({ top: 0 });
 });
 
 loadHistory();
+loadPlaylists();
 loadHealth();
 els.input.focus();

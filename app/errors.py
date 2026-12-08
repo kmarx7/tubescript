@@ -51,16 +51,21 @@ class InvalidUrlError(AppError):
         super().__init__(f"올바른 YouTube 영상 주소가 아닙니다. {SUPPORTED_URL_HINT}", detail)
 
 
-class PlaylistNotSupportedError(AppError):
-    code = "playlist_not_supported"
+class IsPlaylistError(AppError):
+    code = "is_playlist"
     http_status = 400
     pass_to_next = False
+    default_message = "재생목록 주소입니다. 영상 한 편을 열려면 그 영상의 주소를 넣어 주세요."
 
-    def __init__(self, detail: str = ""):
-        super().__init__(
-            "재생목록 주소는 v1에서 지원하지 않습니다. 재생목록 안의 개별 영상 주소를 넣어 주세요.",
-            detail,
-        )
+
+class PlaylistUnavailableError(AppError):
+    code = "playlist_unavailable"
+    http_status = 404
+    pass_to_next = False
+    default_message = (
+        "재생목록을 열 수 없습니다. 비공개이거나 삭제되었거나 주소가 잘못되었을 수 있습니다. "
+        "내 재생목록이라면 공개 범위를 '일부 공개'로 바꿔 보세요."
+    )
 
 
 # ── 재시도해도 결과가 같은 오류 (다음 추출기로 넘기지 않음) ─────────────

@@ -1,4 +1,4 @@
-"""오래 걸리는 음성 인식 작업을 백그라운드에서 하나씩 처리한다 (메모리 보관)."""
+"""오래 걸리는 작업(음성 인식, 노트, 재생목록)을 백그라운드에서 하나씩 처리한다 (메모리 보관)."""
 from __future__ import annotations
 
 import logging
@@ -13,8 +13,8 @@ from app.errors import AppError, JobNotFoundError
 
 log = logging.getLogger("yt_insight.jobs")
 
-# 단계: queued → downloading → transcribing | writing → done | error
-ACTIVE = {"queued", "downloading", "transcribing", "writing"}
+# 단계: queued → downloading → transcribing | writing | fetching → done | error
+ACTIVE = {"queued", "downloading", "transcribing", "writing", "fetching"}
 
 
 @dataclass
@@ -28,6 +28,8 @@ class Job:
     result: dict[str, Any] | None = None
     error: dict[str, Any] | None = None
     partial: str | None = None      # 생성 중인 글 (노트 스트리밍)
+    items: dict[str, dict[str, Any]] = field(default_factory=dict)  # 영상별 상태 (재생목록)
+    cancel: threading.Event = field(default_factory=threading.Event)
 
     def to_dict(self) -> dict[str, Any]:
         end = self.finished_at or time.time()
@@ -40,6 +42,8 @@ class Job:
             "result": self.result,
             "error": self.error,
             "partial": self.partial if self.status in ACTIVE else None,
+            "items": dict(self.items),
+            "cancelling": self.cancel.is_set() and self.status in ACTIVE,
         }
 
 
@@ -62,6 +66,14 @@ class JobReporter:
     def text(self, value: str) -> None:
         with self._lock:
             self._job.partial = value
+
+    def item(self, key: str, status: str, error: dict[str, Any] | None = None) -> None:
+        with self._lock:
+            self._job.items[key] = {"status": status, "error": error}
+
+    def wait(self, seconds: float) -> bool:
+        """seconds만큼 쉰다. 그 사이(또는 이미) 중지를 요청받았으면 바로 True."""
+        return self._job.cancel.wait(seconds)
 
 
 Work = Callable[[JobReporter], dict[str, Any]]
@@ -88,6 +100,17 @@ class JobManager:
             self._trim()
         self._pool.submit(self._run, job, work)
         return job
+
+    def active(self, key: str) -> dict[str, Any] | None:
+        """같은 키로 진행 중인 작업 (화면을 새로 고친 뒤 이어서 보기용)."""
+        with self._lock:
+            return next(
+                (j.to_dict() for j in self._jobs.values() if j.video_id == key and j.status in ACTIVE), None
+            )
+
+    def cancel(self, job_id: str) -> None:
+        """중지 요청. 하던 영상 한 편은 마저 끝내고 멈춘다."""
+        self.get(job_id).cancel.set()
 
     def has(self, job_id: str) -> bool:
         with self._lock:

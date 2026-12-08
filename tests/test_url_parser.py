@@ -1,7 +1,7 @@
 import pytest
 
-from app.errors import InvalidUrlError, PlaylistNotSupportedError
-from app.url_parser import parse_video_id
+from app.errors import InvalidUrlError, IsPlaylistError, PlaylistUnavailableError
+from app.url_parser import parse_playlist_id, parse_video_id
 
 VID = "dQw4w9WgXcQ"
 
@@ -64,6 +64,31 @@ def test_invalid_inputs(raw: str) -> None:
 
 
 def test_playlist_only_url() -> None:
-    with pytest.raises(PlaylistNotSupportedError) as exc:
+    with pytest.raises(IsPlaylistError) as exc:
         parse_video_id("https://www.youtube.com/playlist?list=PLabc123")
     assert "재생목록" in exc.value.message
+
+
+@pytest.mark.parametrize("raw", [
+    "https://www.youtube.com/playlist?list=PLQy6F-yzGBQ8",
+    " youtube.com/playlist?list=PLQy6F-yzGBQ8&si=x ",
+    "https://m.youtube.com/watch?v=dQw4w9WgXcQ&list=PLQy6F-yzGBQ8&index=3",
+    "https://youtu.be/dQw4w9WgXcQ?list=PLQy6F-yzGBQ8",
+])
+def test_playlist_id(raw: str) -> None:
+    assert parse_playlist_id(raw) == "PLQy6F-yzGBQ8"
+
+
+@pytest.mark.parametrize("raw", [
+    "", "dQw4w9WgXcQ", "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+    "https://evil.com/playlist?list=PLQy6F-yzGBQ8", "https://www.youtube.com/playlist?list=../../x/y/z",
+])
+def test_not_a_playlist(raw: str) -> None:
+    with pytest.raises(InvalidUrlError):
+        parse_playlist_id(raw)
+
+
+@pytest.mark.parametrize("list_id", ["WL", "LL", "RDdQw4w9WgXcQ"])
+def test_personal_and_mix_lists_explained(list_id: str) -> None:
+    with pytest.raises(PlaylistUnavailableError):
+        parse_playlist_id(f"https://www.youtube.com/playlist?list={list_id}")

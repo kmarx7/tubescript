@@ -43,6 +43,11 @@ WHISPER_MAX_DURATION_SEC = int(float(os.environ.get("YTI_WHISPER_MAX_MIN", "180"
 # 완료·실패한 음성 인식 작업을 메모리에 보관하는 개수
 JOB_HISTORY_LIMIT = 20
 
+# 재생목록 (v2): 집 IP 보호를 위해 한 번에 가져올 편수와 속도를 제한한다
+PLAYLIST_MAX_ITEMS = 200   # 목록에 보여 줄 최대 편수
+PLAYLIST_BATCH_MAX = 30    # 한 번에 가져올 최대 편수
+PLAYLIST_GAP_SEC = float(os.environ.get("YTI_PLAYLIST_GAP", "5.0"))  # 영상 사이 최소 간격
+
 # 노트 만들기 (v3): Claude API
 NOTES_MODEL = os.environ.get("YTI_NOTES_MODEL", "claude-opus-5-5")
 NOTES_EFFORT = os.environ.get("YTI_NOTES_EFFORT", "medium")  # low | medium | high

@@ -15,11 +15,13 @@ from app import config
 from app.cache import Cache
 from app.errors import AppError, NotCachedError
 from app.extractors.oembed import fetch_oembed
+from app.extractors.playlist import fetch_playlist
 from app.extractors.registry import build_chain
 from app.extractors.whisper import WhisperTranscriber
-from app.formatters import FORMATS, filename, render
+from app.formatters import FORMATS, filename, playlist_md, playlist_txt, render
 from app.jobs import JobManager, JobReporter
 from app.notes import NOTE_KINDS, NoteWriter, estimate_cost, kind_label
+from app.playlist import PlaylistService
 from app.service import TranscriptService
 from app.track_select import original_language
 
@@ -47,6 +49,8 @@ jobs = JobManager(keep=config.JOB_HISTORY_LIMIT)
 note_writer = NoteWriter()
 # 노트는 음성 인식과 다른 줄에서 돈다 (서로 기다리지 않게)
 note_jobs = JobManager(keep=config.JOB_HISTORY_LIMIT)
+playlists = PlaylistService(cache, service, fetch_playlist)
+batch_jobs = JobManager(keep=config.JOB_HISTORY_LIMIT)
 
 
 class TracksRequest(BaseModel):
@@ -65,6 +69,15 @@ class TranscribeRequest(BaseModel):
     url: str = Field(min_length=1, max_length=500)
     # None = 자동 감지. 한국어 설명과 영어 예문이 섞인 강의는 "ko" 권장
     language: str | None = Field(default=None, pattern="^(ko|en)$")
+
+
+class PlaylistRequest(BaseModel):
+    url: str = Field(min_length=1, max_length=500)
+    force_refresh: bool = False
+
+
+class BatchRequest(BaseModel):
+    video_ids: list[str] = Field(min_length=1, max_length=config.PLAYLIST_BATCH_MAX)
 
 
 class NoteRequest(BaseModel):
@@ -128,8 +141,65 @@ def api_transcribe(body: TranscribeRequest) -> dict:
 
 @app.get("/api/jobs/{job_id}")
 def api_job(job_id: str) -> dict:
-    manager = note_jobs if note_jobs.has(job_id) else jobs
+    manager = next((m for m in (note_jobs, batch_jobs) if m.has(job_id)), jobs)
     return {"job": manager.snapshot(job_id)}
+
+
+# ── 재생목록 (v2) ───────────────────────────────────────
+
+
+@app.post("/api/playlist")
+def api_playlist(body: PlaylistRequest) -> dict:
+    """재생목록의 영상 목록과 영상별 상태."""
+    log.info("POST /api/playlist url=%s force=%s", body.url, body.force_refresh)
+    data = playlists.open(body.url, body.force_refresh)
+    return {
+        "playlist": data,
+        "batch_max": config.PLAYLIST_BATCH_MAX,
+        "job": batch_jobs.active(data["playlist_id"]),
+    }
+
+
+@app.get("/api/playlists")
+def api_playlists() -> dict:
+    """최근에 연 재생목록."""
+    items = []
+    for p in cache.playlists(config.HISTORY_LIMIT):
+        done = cache.cached_video_ids([i.video_id for i in p.items])
+        items.append({"playlist_id": p.playlist_id, "title": p.title, "total": p.total, "done": len(done)})
+    return {"items": items}
+
+
+@app.post("/api/playlists/{playlist_id}/fetch", status_code=202)
+def api_fetch_batch(playlist_id: str, body: BatchRequest) -> dict:
+    """고른 영상들의 자막을 차례로 가져오는 작업을 시작한다."""
+    log.info("POST /api/playlists/%s/fetch count=%d", playlist_id, len(body.video_ids))
+    video_ids = playlists.check_batch(playlist_id, body.video_ids)
+    job = batch_jobs.submit(playlist_id, lambda reporter: playlists.fetch_batch(video_ids, reporter))
+    return {"job": batch_jobs.snapshot(job.id)}
+
+
+@app.post("/api/jobs/{job_id}/cancel")
+def api_cancel_batch(job_id: str) -> dict:
+    """재생목록 작업만 중지할 수 있다."""
+    batch_jobs.cancel(job_id)
+    return {"job": batch_jobs.snapshot(job_id)}
+
+
+@app.get("/api/playlists/{playlist_id}/export")
+def api_export_playlist(playlist_id: str, format: str = Query("md", pattern="^(md|txt)$")) -> Response:
+    playlist, transcripts = playlists.transcripts(playlist_id)
+    content = (playlist_md if format == "md" else playlist_txt)(playlist, transcripts)
+    name = f"{_safe_name(playlist.title, playlist_id)}.{format}"
+    return Response(
+        content=content,
+        media_type=FORMATS[format][1],
+        headers={"Content-Disposition": f"attachment; filename=\"playlist.{format}\"; filename*=UTF-8''{quote(name)}"},
+    )
+
+
+def _safe_name(title: str, fallback: str) -> str:
+    return "".join(c for c in title if c not in '\\/:*?"<>|').strip()[:60] or fallback
 
 
 # ── 노트 (v3) ───────────────────────────────────────────
@@ -193,8 +263,7 @@ def api_export_note(
         )
     transcript = cache.get(video_id, language, generated)
     title = (transcript.title if transcript else "") or video_id
-    safe = "".join(c for c in title if c not in '\\/:*?"<>|').strip()[:60] or video_id
-    name = f"{safe} - {kind_label(kind)}.md"
+    name = f"{_safe_name(title, video_id)} - {kind_label(kind)}.md"
     body = f"{note['markdown']}\n\n---\n출처: https://www.youtube.com/watch?v={video_id}\n"
     return Response(
         content=body,

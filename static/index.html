@@ -28,10 +28,10 @@
       </header>
 
       <form id="url-form" class="url-form" autocomplete="off">
-        <label for="url-input" class="sr-only">YouTube 영상 주소</label>
+        <label for="url-input" class="sr-only">YouTube 영상 또는 재생목록 주소</label>
         <div class="url-row">
           <input id="url-input" name="url" type="text" inputmode="url" spellcheck="false"
-                 placeholder="https://www.youtube.com/watch?v=… 또는 youtu.be/…" required>
+                 placeholder="영상 또는 재생목록 주소 붙여넣기" required>
           <button id="fetch-btn" type="submit" class="btn btn-primary">가져오기</button>
         </div>
         <label class="check">
@@ -42,7 +42,10 @@
 
       <section id="status" class="status" aria-live="polite" hidden></section>
 
+      <section id="playlist" class="playlist" aria-labelledby="pl-title" hidden></section>
+
       <article id="result" class="result" hidden>
+        <button id="back-btn" type="button" class="btn-link back" hidden></button>
         <div class="video">
           <a id="v-thumb-link" class="thumb" target="_blank" rel="noopener">
             <img id="v-thumb" alt="" width="176" height="99" loading="lazy">
@@ -55,6 +58,7 @@
               <button id="refresh-btn" type="button" class="btn-link">
                 <svg class="icon"><use href="#i-refresh"/></svg>새로 가져오기
               </button>
+              <button id="open-list-btn" type="button" class="btn-link" hidden>이 영상이 든 재생목록 열기</button>
             </p>
           </div>
         </div>
@@ -98,6 +102,7 @@
       <section id="empty" class="empty">
         <p>영상 주소를 붙여넣으면 자막을 문단으로 정리해 보여 줍니다.</p>
         <p class="muted">수동 자막을 우선하고, 언어는 한국어 → 영어 → 영상 원어 순서로 고릅니다.</p>
+        <p class="muted">재생목록 주소를 넣으면 여러 편을 한꺼번에 가져와 파일 하나로 내려받을 수 있습니다.</p>
       </section>
     </main>
 
@@ -106,6 +111,10 @@
         <h2 class="rail-title">최근 기록</h2>
         <ol id="history" class="history"></ol>
         <p id="history-empty" class="muted small">아직 가져온 영상이 없습니다.</p>
+      </section>
+      <section class="rail-section" id="playlists-section" hidden>
+        <h2 class="rail-title">재생목록</h2>
+        <ol id="playlists" class="history"></ol>
       </section>
       <section class="rail-section">
         <h2 class="rail-title">추출기 상태</h2>

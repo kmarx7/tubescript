@@ -81,3 +81,26 @@ class Transcript:
             paragraphs=[Paragraph(**p) for p in data.get("paragraphs", [])],
             full_text=data.get("full_text", ""),
         )
+
+
+@dataclass(frozen=True)
+class PlaylistItem:
+    video_id: str
+    title: str
+    duration_sec: int = 0
+
+
+@dataclass(frozen=True)
+class Playlist:
+    playlist_id: str
+    title: str
+    channel: str
+    total: int  # YouTube가 알려 준 전체 편수 (items는 앞부분만일 수 있다)
+    items: list[PlaylistItem]
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "Playlist":
+        return cls(**{**data, "items": [PlaylistItem(**i) for i in data["items"]]})

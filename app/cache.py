@@ -7,7 +7,7 @@ import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from app.models import Transcript, TrackInfo, VideoMeta
+from app.models import Playlist, Transcript, TrackInfo, VideoMeta
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS transcripts (
@@ -32,6 +32,16 @@ CREATE TABLE IF NOT EXISTS tracks (
     video_id     TEXT PRIMARY KEY,
     payload_json TEXT NOT NULL,
     fetched_at   TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS playlists (
+    playlist_id  TEXT PRIMARY KEY,
+    payload_json TEXT NOT NULL,
+    fetched_at   TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS fetch_errors (
+    video_id TEXT PRIMARY KEY,
+    code     TEXT NOT NULL,
+    message  TEXT NOT NULL
 );
 """
 
@@ -141,6 +151,51 @@ class Cache:
                 (video_id, json.dumps(payload, ensure_ascii=False), now),
             )
             self._conn.commit()
+
+    # ── 재생목록 (v2) ──────────────────────────────────────
+
+    def get_playlist(self, playlist_id: str) -> Playlist | None:
+        row = self._one("SELECT payload_json FROM playlists WHERE playlist_id=?", (playlist_id,))
+        return Playlist.from_dict(json.loads(row["payload_json"])) if row else None
+
+    def put_playlist(self, playlist: Playlist) -> None:
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        self._write(
+            "INSERT OR REPLACE INTO playlists VALUES (?, ?, ?)",
+            (playlist.playlist_id, json.dumps(playlist.to_dict(), ensure_ascii=False), now),
+        )
+
+    def playlists(self, limit: int) -> list[Playlist]:
+        rows = self._all("SELECT payload_json FROM playlists ORDER BY fetched_at DESC LIMIT ?", (limit,))
+        return [Playlist.from_dict(json.loads(r["payload_json"])) for r in rows]
+
+    def saved_tracks(self, video_id: str) -> list[tuple[str, bool]]:
+        rows = self._all(
+            "SELECT language, is_generated FROM transcripts WHERE video_id=? ORDER BY fetched_at DESC", (video_id,)
+        )
+        return [(r["language"], bool(r["is_generated"])) for r in rows]
+
+    def cached_video_ids(self, video_ids: list[str]) -> set[str]:
+        marks = ",".join("?" * len(video_ids))
+        rows = self._all(f"SELECT DISTINCT video_id FROM transcripts WHERE video_id IN ({marks})", tuple(video_ids))
+        return {r["video_id"] for r in rows}
+
+    def fetch_errors(self, video_ids: list[str]) -> dict[str, dict]:
+        marks = ",".join("?" * len(video_ids))
+        rows = self._all(f"SELECT * FROM fetch_errors WHERE video_id IN ({marks})", tuple(video_ids))
+        return {r["video_id"]: {"code": r["code"], "message": r["message"]} for r in rows}
+
+    def put_fetch_error(self, video_id: str, code: str, message: str) -> None:
+        self._write("INSERT OR REPLACE INTO fetch_errors VALUES (?, ?, ?)", (video_id, code, message))
+
+    def _write(self, sql: str, args: tuple) -> None:
+        with self._lock:
+            self._conn.execute(sql, args)
+            self._conn.commit()
+
+    def _all(self, sql: str, args: tuple) -> list[sqlite3.Row]:
+        with self._lock:
+            return self._conn.execute(sql, args).fetchall()
 
     def _one(self, sql: str, args: tuple) -> sqlite3.Row | None:
         with self._lock:
