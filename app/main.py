@@ -20,7 +20,7 @@ from app.extractors.registry import build_chain
 from app.extractors.whisper import WhisperTranscriber
 from app.formatters import FORMATS, filename, playlist_md, playlist_txt, render
 from app.jobs import JobManager, JobReporter
-from app.notes import NOTE_KINDS, NoteWriter, estimate_cost, kind_label
+from app.notes import NOTE_KINDS, NoteWriter, kind_label
 from app.playlist import PlaylistService
 from app.service import TranscriptService
 from app.track_select import original_language
@@ -214,14 +214,13 @@ def _transcript_or_404(video_id: str, language: str, is_generated: bool):
 
 @app.get("/api/notes/{video_id}")
 def api_notes(video_id: str, language: str = Query(max_length=20), generated: bool = Query()) -> dict:
-    """이 자막으로 만든 노트 목록과, 아직 없는 종류의 예상 비용."""
-    transcript = cache.get(video_id, language, generated)
+    """이 자막으로 만든 노트 목록과 Claude 연결 상태."""
     ok, info = note_writer.is_available()
     return {
         "available": ok,
         "note": info,
         "kinds": [{"kind": k, "label": kind_label(k)} for k in NOTE_KINDS],
-        "estimated_cost_usd": estimate_cost(transcript) if transcript else None,
+        "limits": note_writer.claude.limits,
         "notes": cache.notes_for(video_id, language, generated),
     }
 

@@ -1,18 +1,17 @@
 """노트 만들기 (v3): 스크립트 전체를 Claude에게 주고 학습 노트(Markdown)를 받는다.
 
-Claude API 호출은 이 모듈 안에만 둔다. 노트 종류별 지시문은 NOTE_KINDS에 있다.
+Claude를 부르는 일은 app/claude_code.py가 맡는다 (구독 로그인, API 키 없음).
+노트 종류별 지시문은 NOTE_KINDS에 있다.
 """
 from __future__ import annotations
 
 import logging
-import os
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
-from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Protocol
 
-from app import config
-from app.errors import AppError, NotesAuthError, NotesCreditError, NotesFailedError, NotesRefusedError
+from app.claude_code import ClaudeCode, Reply
+from app.errors import AppError
 from app.models import Transcript
 
 log = logging.getLogger("yt_insight.notes")
@@ -88,7 +87,6 @@ class Note:
     model: str
     input_tokens: int
     output_tokens: int
-    cost_usd: float
     created_at: str
 
     def to_dict(self) -> dict[str, Any]:
@@ -127,105 +125,36 @@ def transcript_for_prompt(t: Transcript) -> str:
     return "\n".join(lines)
 
 
-def estimate_cost(t: Transcript) -> float:
-    """만들기 전에 보여 줄 대략의 비용 (USD). 한국어·영어 섞인 글은 대략 2글자당 1토큰으로 본다."""
-    input_tokens = len(transcript_for_prompt(t)) / 2 + 1500
-    output_tokens = 4000
-    return _cost(int(input_tokens), output_tokens)
-
-
-def _cost(input_tokens: int, output_tokens: int) -> float:
-    price = config.NOTES_PRICE_PER_MTOK
-    return round(input_tokens * price["input"] / 1e6 + output_tokens * price["output"] / 1e6, 4)
-
-
-def credentials_present() -> tuple[bool, str]:
-    """요청 없이 인증 정보가 있을 법한지만 본다 (값은 읽지 않는다)."""
-    if os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"):
-        return True, "환경 변수"
-    base = Path(os.environ.get("ANTHROPIC_CONFIG_DIR", Path.home() / ".config" / "anthropic"))
-    if any((base / "credentials").glob("*.json")):
-        return True, "ant auth login"
-    return False, "인증 정보 없음 (ant auth login 필요)"
-
-
 OnText = Callable[[str], None]
 
 
+class Writer(Protocol):
+    """글 쓰는 쪽 (ClaudeCode). 테스트에서는 가짜로 바꾼다."""
+
+    limits: dict[str, Any] | None
+
+    def is_available(self) -> tuple[bool, str]: ...
+
+    def run(self, system: str, prompt: str, on_text: OnText) -> Reply: ...
+
+
 class NoteWriter:
-    def __init__(self, model: str = config.NOTES_MODEL, client_factory: Callable[[], Any] | None = None) -> None:
-        self.model = model
-        self._client_factory = client_factory
-        self._client: Any = None
+    def __init__(self, claude: Writer | None = None) -> None:
+        self.claude: Writer = claude or ClaudeCode()
 
     def is_available(self) -> tuple[bool, str]:
-        try:
-            from importlib.metadata import version
-
-            ver = version("anthropic")
-        except Exception:  # noqa: BLE001
-            return False, "anthropic 패키지가 설치되어 있지 않습니다."
-        ok, how = credentials_present()
-        return (True, f"{self.model} · {how}") if ok else (False, how)
+        return self.claude.is_available()
 
     def write(self, transcript: Transcript, kind: str, on_text: OnText) -> Note:
         if kind not in NOTE_KINDS:
             raise AppError(f"알 수 없는 노트 종류입니다: {kind}")
-        import anthropic
-
-        client = self._get_client()
-        buf: list[str] = []
-        try:
-            with client.beta.messages.stream(
-                model=self.model,
-                max_tokens=config.NOTES_MAX_TOKENS,
-                system=NOTE_KINDS[kind]["system"],
-                messages=[{"role": "user", "content": transcript_for_prompt(transcript)}],
-                output_config={"effort": config.NOTES_EFFORT},
-                # 정책상 거절되면 서버가 알맞은 대체 모델로 다시 시도한다
-                betas=["server-side-fallback-2026-07-01"],
-                fallbacks="default",
-            ) as stream:
-                for text in stream.text_stream:
-                    buf.append(text)
-                    on_text("".join(buf))
-                message = stream.get_final_message()
-        except TypeError as exc:  # SDK가 인증 수단을 찾지 못함
-            if "authentication" in str(exc).lower():
-                raise NotesAuthError(detail=str(exc)) from exc
-            raise
-        except anthropic.AuthenticationError as exc:
-            raise NotesAuthError(detail=_api_detail(exc)) from exc
-        except anthropic.PermissionDeniedError as exc:
-            raise NotesAuthError(detail=_api_detail(exc)) from exc
-        except anthropic.BadRequestError as exc:
-            if "credit balance" in str(exc).lower():
-                raise NotesCreditError(detail=_api_detail(exc)) from exc
-            raise NotesFailedError(detail=_api_detail(exc)) from exc
-        except anthropic.RateLimitError as exc:
-            raise NotesFailedError(
-                "Claude API 요청 한도에 걸렸습니다. 1분쯤 뒤에 다시 시도하세요.", detail=_api_detail(exc)
-            ) from exc
-        except anthropic.APIStatusError as exc:
-            raise NotesFailedError(detail=_api_detail(exc)) from exc
-        except anthropic.APIConnectionError as exc:
-            raise NotesFailedError(
-                "Claude API에 연결하지 못했습니다. 인터넷 연결을 확인하세요.", detail=str(exc)
-            ) from exc
-
-        if message.stop_reason == "refusal":
-            details = getattr(message, "stop_details", None)
-            raise NotesRefusedError(detail=str(getattr(details, "category", "") or ""))
-        markdown = "".join(b.text for b in message.content if b.type == "text").strip()
-        if not markdown:
-            raise NotesFailedError(detail=f"빈 응답 (stop_reason={message.stop_reason})")
-        if message.stop_reason == "max_tokens":
+        reply = self.claude.run(NOTE_KINDS[kind]["system"], transcript_for_prompt(transcript), on_text)
+        markdown = reply.text
+        if reply.truncated:
             markdown += "\n\n> (노트가 길이 한도에 닿아 여기서 끊겼습니다.)"
-        usage = message.usage
         log.info(
-            "notes %s kind=%s model=%s in=%s out=%s stop=%s request_id=%s",
-            transcript.video_id, kind, message.model, usage.input_tokens, usage.output_tokens,
-            message.stop_reason, getattr(message, "_request_id", ""),
+            "notes %s kind=%s model=%s in=%s out=%s",
+            transcript.video_id, kind, reply.model, reply.input_tokens, reply.output_tokens,
         )
         return Note(
             video_id=transcript.video_id,
@@ -233,24 +162,8 @@ class NoteWriter:
             is_generated=transcript.is_generated,
             kind=kind,
             markdown=markdown,
-            model=message.model,
-            input_tokens=usage.input_tokens,
-            output_tokens=usage.output_tokens,
-            cost_usd=_cost(usage.input_tokens, usage.output_tokens),
+            model=reply.model,
+            input_tokens=reply.input_tokens,
+            output_tokens=reply.output_tokens,
             created_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
         )
-
-    def _get_client(self) -> Any:
-        if self._client is None:
-            if self._client_factory:
-                self._client = self._client_factory()
-            else:
-                import anthropic
-
-                self._client = anthropic.Anthropic()
-        return self._client
-
-
-def _api_detail(exc: Exception) -> str:
-    request_id = getattr(getattr(exc, "response", None), "headers", {}).get("request-id", "")
-    return f"{type(exc).__name__}: {getattr(exc, 'message', exc)} {('request-id=' + request_id) if request_id else ''}".strip()

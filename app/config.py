@@ -48,9 +48,7 @@ PLAYLIST_MAX_ITEMS = 200   # 목록에 보여 줄 최대 편수
 PLAYLIST_BATCH_MAX = 30    # 한 번에 가져올 최대 편수
 PLAYLIST_GAP_SEC = float(os.environ.get("YTI_PLAYLIST_GAP", "5.0"))  # 영상 사이 최소 간격
 
-# 노트 만들기 (v3): Claude API
+# 노트 만들기 (v3): 이 Mac에 로그인된 Claude Code (구독 계정)
 NOTES_MODEL = os.environ.get("YTI_NOTES_MODEL", "claude-opus-5-5")
 NOTES_EFFORT = os.environ.get("YTI_NOTES_EFFORT", "medium")  # low | medium | high
-NOTES_MAX_TOKENS = 32000
-# 비용 표시용 단가 (USD / 100만 토큰). 모델을 바꾸면 함께 바꾼다.
-NOTES_PRICE_PER_MTOK = {"input": 4.0, "output": 20.0}
+NOTES_TIMEOUT_SEC = 15 * 60

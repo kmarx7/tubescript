@@ -224,7 +224,7 @@ function render(cached) {
 }
 
 function extractorName(name) {
-  return { transcript_api: "youtube-transcript-api", ytdlp: "yt-dlp", whisper: "음성 인식(Whisper)", notes: "노트(Claude API)" }[name] || name;
+  return { transcript_api: "youtube-transcript-api", ytdlp: "yt-dlp", whisper: "음성 인식(Whisper)", notes: "노트(Claude 구독)" }[name] || name;
 }
 
 function renderBody() {
@@ -273,9 +273,13 @@ function jumpToMatch(step) {
   els.searchCount.textContent = `${state.matchIndex + 1} / ${marks.length}`;
 }
 
-// ── 노트 (Claude) ───────────────────────────────────
+// ── 노트 (Claude 구독) ───────────────────────────────────
 const noteKey = (t, kind) => `${t.video_id}|${t.language}|${t.is_generated ? 1 : 0}|${kind}`;
-const money = (usd) => (usd < 0.01 ? "1센트 미만" : `$${usd.toFixed(2)}`);
+/** 구독 사용량. 노트를 한 번 만든 뒤에만 알 수 있다. */
+function limitsText(limits) {
+  const pct = (w) => `${Math.round(w.used * 100)}%`;
+  return [limits?.five_hour && `5시간 한도 ${pct(limits.five_hour)}`, limits?.seven_day && `주간 한도 ${pct(limits.seven_day)}`].filter(Boolean).join(", ");
+}
 
 async function loadNotes() {
   const t = state.transcript;
@@ -311,7 +315,7 @@ function renderNotes() {
   } else if (note) {
     main = `
       <div class="note-meta">
-        <span>${escapeHtml(formatDate(note.created_at))} · ${escapeHtml(modelName(note.model))} · ${money(note.cost_usd)}</span>
+        <span>${escapeHtml(formatDate(note.created_at))} · ${escapeHtml(modelName(note.model))}</span>
         <span class="note-actions">
           <button type="button" class="btn" data-note-copy><svg class="icon"><use href="#i-copy"/></svg><span>노트 복사</span></button>
           <a class="btn btn-quiet" download href="/api/notes/${encodeURIComponent(t.video_id)}/export?${new URLSearchParams({ language: t.language, generated: String(t.is_generated), kind: note.kind })}"><svg class="icon"><use href="#i-download"/></svg>Markdown</a>
@@ -320,22 +324,21 @@ function renderNotes() {
       </div>
       <div class="note-doc">${markdownToHtml(note.markdown, t.video_id)}</div>`;
   } else if (info.available) {
-    const est = info.estimated_cost_usd;
+    const used = limitsText(info.limits);
     main = `
       <div class="note-empty">
         <p>Claude가 스크립트 전체를 읽고 <b>${escapeHtml(label)}</b> 노트를 만듭니다.</p>
         <p class="muted small">${state.noteKind === "english"
           ? "핵심 표현마다 뜻·쓰임·예문을 정리하고, 따라 말하기 문장과 복습 퀴즈를 붙입니다."
           : "강의 흐름대로 요점을 정리하고, 핵심 개념과 복습 질문을 붙입니다."}
-          ${est != null ? `예상 비용 약 ${money(est)}.` : ""} 만든 노트는 저장되어 다시 만들 때까지 비용이 들지 않습니다.</p>
+          Claude 구독 사용량을 쓰며, 만든 노트는 저장됩니다.${used ? ` 지난 노트까지 사용량: ${used}.` : ""}</p>
         <button type="button" class="btn btn-primary" data-note-make>노트 만들기</button>
       </div>`;
   } else {
     main = `
       <div class="note-empty">
-        <p>노트를 만들려면 Claude API 연결이 필요합니다.</p>
-        <p class="muted small">터미널에서 <code>ant auth login</code>으로 로그인하거나 <code>ANTHROPIC_API_KEY</code>를 설정한 뒤
-          서버를 다시 시작하세요. API 사용료는 Claude Console 계정에 청구됩니다 (claude.ai 구독과 별도).</p>
+        <p>노트를 만들려면 Claude 구독 계정 연결이 필요합니다.</p>
+        <p class="muted small">${escapeHtml(info.note)} 터미널에서 <code>claude auth login</code>으로 로그인한 뒤 1분쯤 후 이 화면을 새로 고치세요. API 키는 필요 없습니다.</p>
       </div>`;
   }
   els.body.innerHTML = `
@@ -368,7 +371,7 @@ async function makeNote(force) {
     }
     delete state.noteJobs[key];
     if (job.status === "error") throw job.error;
-    toast(`노트를 만들었습니다 · ${money(job.result.note.cost_usd)}`);
+    toast(`노트를 만들었습니다 · ${clock(job.elapsed_sec)} 걸림`);
   } catch (err) {
     delete state.noteJobs[key];
     if (state.transcript === t && state.view === "notes") {
