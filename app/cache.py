@@ -24,9 +24,10 @@ CREATE TABLE IF NOT EXISTS notes (
     language     TEXT NOT NULL,
     is_generated INTEGER NOT NULL,
     kind         TEXT NOT NULL,
+    writer       TEXT NOT NULL,
     payload_json TEXT NOT NULL,
     created_at   TEXT NOT NULL,
-    PRIMARY KEY (video_id, language, is_generated, kind)
+    PRIMARY KEY (video_id, language, is_generated, kind, writer)
 );
 CREATE TABLE IF NOT EXISTS tracks (
     video_id     TEXT PRIMARY KEY,
@@ -54,7 +55,26 @@ class Cache:
         self._lock = threading.Lock()
         self._tracks_ttl = tracks_ttl
         with self._lock:
+            if self._has_old_notes():
+                self._conn.execute("ALTER TABLE notes RENAME TO notes_old")
             self._conn.executescript(_SCHEMA)
+            self._move_old_notes()
+
+    def _has_old_notes(self) -> bool:
+        columns = [r["name"] for r in self._conn.execute("PRAGMA table_info(notes)")]
+        return bool(columns) and "writer" not in columns
+
+    def _move_old_notes(self) -> None:
+        """AI를 고를 수 있기 전에 만든 노트는 모두 Claude가 썼다. 중간에 꺼져도 다음 실행 때 이어서 옮긴다."""
+        if not self._conn.execute("SELECT 1 FROM sqlite_master WHERE name='notes_old'").fetchone():
+            return
+        with self._conn:
+            self._conn.execute(
+                """INSERT OR IGNORE INTO notes
+                   SELECT video_id, language, is_generated, kind, 'claude',
+                          json_set(payload_json, '$.writer', 'claude'), created_at FROM notes_old"""
+            )
+            self._conn.execute("DROP TABLE notes_old")
 
     # ── 자막 ──────────────────────────────────────────────
 
@@ -107,10 +127,10 @@ class Cache:
 
     # ── 노트 (v3) ─────────────────────────────────────────
 
-    def get_note(self, video_id: str, language: str, is_generated: bool, kind: str) -> dict | None:
+    def get_note(self, video_id: str, language: str, is_generated: bool, kind: str, writer: str) -> dict | None:
         row = self._one(
-            "SELECT payload_json FROM notes WHERE video_id=? AND language=? AND is_generated=? AND kind=?",
-            (video_id, language, int(is_generated), kind),
+            "SELECT payload_json FROM notes WHERE video_id=? AND language=? AND is_generated=? AND kind=? AND writer=?",
+            (video_id, language, int(is_generated), kind, writer),
         )
         return json.loads(row["payload_json"]) if row else None
 
@@ -125,8 +145,8 @@ class Cache:
     def put_note(self, note: dict) -> None:
         with self._lock:
             self._conn.execute(
-                "INSERT OR REPLACE INTO notes VALUES (?, ?, ?, ?, ?, ?)",
-                (note["video_id"], note["language"], int(note["is_generated"]), note["kind"],
+                "INSERT OR REPLACE INTO notes VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (note["video_id"], note["language"], int(note["is_generated"]), note["kind"], note["writer"],
                  json.dumps(note, ensure_ascii=False), note["created_at"]),
             )
             self._conn.commit()

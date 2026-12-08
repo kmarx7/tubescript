@@ -150,6 +150,7 @@ a { color: inherit; }
 
 /* 노트 */
 .note-head { display: flex; flex-wrap: wrap; gap: var(--s-3); align-items: center; }
+.made { display: inline-block; width: 6px; height: 6px; margin-left: 6px; border-radius: 50%; background: var(--ok); vertical-align: middle; }
 .note-meta { display: flex; flex-wrap: wrap; gap: var(--s-3); align-items: center; justify-content: space-between; margin-top: var(--s-4); font-size: 13px; color: var(--text-3); font-variant-numeric: tabular-nums; }
 .note-actions { display: inline-flex; flex-wrap: wrap; gap: var(--s-1); align-items: center; }
 .note-empty { margin-top: var(--s-4); padding: var(--s-5); border: 1px dashed var(--line-strong); border-radius: var(--r-md); }

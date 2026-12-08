@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import platform
+from concurrent.futures import ThreadPoolExecutor
 from logging.handlers import RotatingFileHandler
 from urllib.parse import quote
 
@@ -20,10 +21,11 @@ from app.extractors.registry import build_chain
 from app.extractors.whisper import WhisperTranscriber
 from app.formatters import FORMATS, filename, playlist_md, playlist_txt, render
 from app.jobs import JobManager, JobReporter
-from app.notes import NOTE_KINDS, NoteWriter, kind_label
+from app.notes import NOTE_KINDS, kind_label, write_note
 from app.playlist import PlaylistService
 from app.service import TranscriptService
 from app.track_select import original_language
+from app.writers import build_writers
 
 
 def _setup_logging() -> None:
@@ -46,7 +48,7 @@ cache = Cache(config.DB_PATH)
 transcriber = WhisperTranscriber(config.WHISPER_MODEL, config.WHISPER_MAX_DURATION_SEC)
 service = TranscriptService(cache, chain, fetch_oembed, transcriber)
 jobs = JobManager(keep=config.JOB_HISTORY_LIMIT)
-note_writer = NoteWriter()
+writers = build_writers()
 # 노트는 음성 인식과 다른 줄에서 돈다 (서로 기다리지 않게)
 note_jobs = JobManager(keep=config.JOB_HISTORY_LIMIT)
 playlists = PlaylistService(cache, service, fetch_playlist)
@@ -85,6 +87,7 @@ class NoteRequest(BaseModel):
     language: str = Field(min_length=1, max_length=20)
     is_generated: bool
     kind: str = Field(pattern="^(lecture|english)$")
+    writer: str = Field(default="claude", pattern="^(claude|chatgpt|gemini)$")
     force_refresh: bool = False
 
 
@@ -212,15 +215,25 @@ def _transcript_or_404(video_id: str, language: str, is_generated: bool):
     return transcript
 
 
+@app.get("/api/writers")
+def api_writers() -> dict:
+    """노트를 쓸 수 있는 AI와 로그인 상태. 명령줄 도구를 실행하므로 몇 초 걸릴 수 있다."""
+    with ThreadPoolExecutor(len(writers)) as pool:
+        states = list(pool.map(lambda w: w.is_available(), writers.values()))
+    return {
+        "writers": [
+            {"key": w.key, "label": w.label, "available": ok, "info": info,
+             "login_command": w.login_command, "limits": w.limits}
+            for w, (ok, info) in zip(writers.values(), states)
+        ]
+    }
+
+
 @app.get("/api/notes/{video_id}")
 def api_notes(video_id: str, language: str = Query(max_length=20), generated: bool = Query()) -> dict:
-    """이 자막으로 만든 노트 목록과 Claude 연결 상태."""
-    ok, info = note_writer.is_available()
+    """이 자막으로 만든 노트 목록."""
     return {
-        "available": ok,
-        "note": info,
         "kinds": [{"kind": k, "label": kind_label(k)} for k in NOTE_KINDS],
-        "limits": note_writer.claude.limits,
         "notes": cache.notes_for(video_id, language, generated),
     }
 
@@ -228,21 +241,21 @@ def api_notes(video_id: str, language: str = Query(max_length=20), generated: bo
 @app.post("/api/notes", status_code=202)
 def api_make_note(body: NoteRequest) -> dict:
     """노트를 만든다. 이미 있으면 바로 돌려주고, 없으면 작업을 시작한다."""
-    log.info("POST /api/notes %s lang=%s gen=%s kind=%s force=%s",
-             body.video_id, body.language, body.is_generated, body.kind, body.force_refresh)
+    log.info("POST /api/notes %s lang=%s gen=%s kind=%s writer=%s force=%s",
+             body.video_id, body.language, body.is_generated, body.kind, body.writer, body.force_refresh)
     if not body.force_refresh:
-        hit = cache.get_note(body.video_id, body.language, body.is_generated, body.kind)
+        hit = cache.get_note(body.video_id, body.language, body.is_generated, body.kind, body.writer)
         if hit:
             return {"note": hit, "job": None}
     transcript = _transcript_or_404(body.video_id, body.language, body.is_generated)
 
     def work(reporter: JobReporter) -> dict:
         reporter.stage("writing")
-        note = note_writer.write(transcript, body.kind, reporter.text).to_dict()
+        note = write_note(writers[body.writer], transcript, body.kind, reporter.text).to_dict()
         cache.put_note(note)
         return {"note": note}
 
-    key = f"{body.video_id}|{body.language}|{int(body.is_generated)}|{body.kind}"
+    key = f"{body.video_id}|{body.language}|{int(body.is_generated)}|{body.kind}|{body.writer}"
     job = note_jobs.submit(key, work)
     return {"note": None, "job": note_jobs.snapshot(job.id)}
 
@@ -253,8 +266,9 @@ def api_export_note(
     language: str = Query(max_length=20),
     generated: bool = Query(),
     kind: str = Query(pattern="^(lecture|english)$"),
+    writer: str = Query("claude", pattern="^(claude|chatgpt|gemini)$"),
 ) -> Response:
-    note = cache.get_note(video_id, language, generated, kind)
+    note = cache.get_note(video_id, language, generated, kind, writer)
     if note is None:
         return JSONResponse(
             status_code=404,
@@ -262,7 +276,7 @@ def api_export_note(
         )
     transcript = cache.get(video_id, language, generated)
     title = (transcript.title if transcript else "") or video_id
-    name = f"{_safe_name(title, video_id)} - {kind_label(kind)}.md"
+    name = f"{_safe_name(title, video_id)} - {kind_label(kind)} ({writers[writer].label}).md"
     body = f"{note['markdown']}\n\n---\n출처: https://www.youtube.com/watch?v={video_id}\n"
     return Response(
         content=body,
@@ -315,7 +329,6 @@ def api_health() -> dict:
             }
         )
     asr_ok, asr_info = transcriber.is_available()
-    notes_ok, notes_info = note_writer.is_available()
     return {
         "status": "ok",
         "python": platform.python_version(),
@@ -327,12 +340,6 @@ def api_health() -> dict:
             "note": None if asr_ok else asr_info,
             "model": transcriber.model,
             "max_duration_min": config.WHISPER_MAX_DURATION_SEC // 60,
-        },
-        "notes": {
-            "name": "notes",
-            "available": notes_ok,
-            "version": notes_info if notes_ok else None,
-            "note": None if notes_ok else notes_info,
         },
         "language_priority": config.LANGUAGE_PRIORITY,
         "min_request_interval_sec": config.MIN_REQUEST_INTERVAL_SEC,

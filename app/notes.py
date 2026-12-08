@@ -1,6 +1,6 @@
-"""노트 만들기 (v3): 스크립트 전체를 Claude에게 주고 학습 노트(Markdown)를 받는다.
+"""노트 만들기 (v3): 스크립트 전체를 고른 AI에게 주고 학습 노트(Markdown)를 받는다.
 
-Claude를 부르는 일은 app/claude_code.py가 맡는다 (구독 로그인, API 키 없음).
+AI를 부르는 일은 app/writers/가 맡는다 (구독 로그인, API 키 없음).
 노트 종류별 지시문은 NOTE_KINDS에 있다.
 """
 from __future__ import annotations
@@ -8,11 +8,12 @@ from __future__ import annotations
 import logging
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
-from typing import Any, Callable, Protocol
+from typing import Any
 
-from app.claude_code import ClaudeCode, Reply
 from app.errors import AppError
 from app.models import Transcript
+from app.writers import CliWriter
+from app.writers.base import OnText
 
 log = logging.getLogger("yt_insight.notes")
 
@@ -83,6 +84,7 @@ class Note:
     language: str
     is_generated: bool
     kind: str
+    writer: str  # claude | chatgpt | gemini
     markdown: str
     model: str
     input_tokens: int
@@ -125,45 +127,26 @@ def transcript_for_prompt(t: Transcript) -> str:
     return "\n".join(lines)
 
 
-OnText = Callable[[str], None]
-
-
-class Writer(Protocol):
-    """글 쓰는 쪽 (ClaudeCode). 테스트에서는 가짜로 바꾼다."""
-
-    limits: dict[str, Any] | None
-
-    def is_available(self) -> tuple[bool, str]: ...
-
-    def run(self, system: str, prompt: str, on_text: OnText) -> Reply: ...
-
-
-class NoteWriter:
-    def __init__(self, claude: Writer | None = None) -> None:
-        self.claude: Writer = claude or ClaudeCode()
-
-    def is_available(self) -> tuple[bool, str]:
-        return self.claude.is_available()
-
-    def write(self, transcript: Transcript, kind: str, on_text: OnText) -> Note:
-        if kind not in NOTE_KINDS:
-            raise AppError(f"알 수 없는 노트 종류입니다: {kind}")
-        reply = self.claude.run(NOTE_KINDS[kind]["system"], transcript_for_prompt(transcript), on_text)
-        markdown = reply.text
-        if reply.truncated:
-            markdown += "\n\n> (노트가 길이 한도에 닿아 여기서 끊겼습니다.)"
-        log.info(
-            "notes %s kind=%s model=%s in=%s out=%s",
-            transcript.video_id, kind, reply.model, reply.input_tokens, reply.output_tokens,
-        )
-        return Note(
-            video_id=transcript.video_id,
-            language=transcript.language,
-            is_generated=transcript.is_generated,
-            kind=kind,
-            markdown=markdown,
-            model=reply.model,
-            input_tokens=reply.input_tokens,
-            output_tokens=reply.output_tokens,
-            created_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        )
+def write_note(writer: CliWriter, transcript: Transcript, kind: str, on_text: OnText) -> Note:
+    if kind not in NOTE_KINDS:
+        raise AppError(f"알 수 없는 노트 종류입니다: {kind}")
+    reply = writer.run(NOTE_KINDS[kind]["system"], transcript_for_prompt(transcript), on_text)
+    markdown = reply.text
+    if reply.truncated:
+        markdown += "\n\n> (노트가 길이 한도에 닿아 여기서 끊겼습니다.)"
+    log.info(
+        "notes %s kind=%s writer=%s model=%s in=%s out=%s",
+        transcript.video_id, kind, writer.key, reply.model, reply.input_tokens, reply.output_tokens,
+    )
+    return Note(
+        video_id=transcript.video_id,
+        language=transcript.language,
+        is_generated=transcript.is_generated,
+        kind=kind,
+        writer=writer.key,
+        markdown=markdown,
+        model=reply.model,
+        input_tokens=reply.input_tokens,
+        output_tokens=reply.output_tokens,
+        created_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    )

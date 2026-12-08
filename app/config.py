@@ -48,7 +48,9 @@ PLAYLIST_MAX_ITEMS = 200   # 목록에 보여 줄 최대 편수
 PLAYLIST_BATCH_MAX = 30    # 한 번에 가져올 최대 편수
 PLAYLIST_GAP_SEC = float(os.environ.get("YTI_PLAYLIST_GAP", "5.0"))  # 영상 사이 최소 간격
 
-# 노트 만들기 (v3): 이 Mac에 로그인된 Claude Code (구독 계정)
-NOTES_MODEL = os.environ.get("YTI_NOTES_MODEL", "claude-opus-5-5")
+# 노트 만들기 (v3): 이 Mac에 구독 계정으로 로그인된 명령줄 도구 (claude, codex, agy)
+NOTES_CLAUDE_MODEL = os.environ.get("YTI_NOTES_CLAUDE_MODEL", "claude-opus-5-5")
+NOTES_CHATGPT_MODEL = os.environ.get("YTI_NOTES_CHATGPT_MODEL", "gpt-6.1-sol")
+NOTES_GEMINI_MODEL = os.environ.get("YTI_NOTES_GEMINI_MODEL", "gemini-4-neon-medium")  # 생각 깊이가 이름에 들어 있다
 NOTES_EFFORT = os.environ.get("YTI_NOTES_EFFORT", "medium")  # low | medium | high
 NOTES_TIMEOUT_SEC = 15 * 60

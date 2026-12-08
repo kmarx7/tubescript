@@ -18,13 +18,16 @@ const state = {
   transcript: null, tracks: [], view: "paragraphs", url: "", busy: false, matchIndex: -1, asr: null,
   notes: null,              // /api/notes 응답 (현재 자막 기준)
   noteKind: localStorage.getItem("yti.noteKind") || "lecture",
-  noteJobs: {},             // "영상|언어|자동|종류" → 진행 중 작업 스냅샷
+  writer: localStorage.getItem("yti.writer") || "claude",
+  writers: null,            // /api/writers 응답 (로그인 상태·사용량)
+  noteJobs: {},             // "영상|언어|자동|종류|AI" → 진행 중 작업 스냅샷
 };
 state.playlist = null;      // /api/playlist 응답의 playlist
 state.batchMax = 30;
 state.picked = new Set();   // 가져오려고 고른 영상
 state.batch = null;         // 진행 중인 재생목록 작업 { playlistId, job }
 const ASR = "whisper";
+const WRITER_NAMES = { claude: "Claude", chatgpt: "ChatGPT", gemini: "Gemini" };
 const LANG_NAMES = { ko: "한국어", en: "영어", ja: "일본어", zh: "중국어" };
 
 // ── 유틸 ────────────────────────────────────────────
@@ -224,7 +227,7 @@ function render(cached) {
 }
 
 function extractorName(name) {
-  return { transcript_api: "youtube-transcript-api", ytdlp: "yt-dlp", whisper: "음성 인식(Whisper)", notes: "노트(Claude 구독)" }[name] || name;
+  return { transcript_api: "youtube-transcript-api", ytdlp: "yt-dlp", whisper: "음성 인식(Whisper)" }[name] || name;
 }
 
 function renderBody() {
@@ -273,9 +276,9 @@ function jumpToMatch(step) {
   els.searchCount.textContent = `${state.matchIndex + 1} / ${marks.length}`;
 }
 
-// ── 노트 (Claude 구독) ───────────────────────────────────
-const noteKey = (t, kind) => `${t.video_id}|${t.language}|${t.is_generated ? 1 : 0}|${kind}`;
-/** 구독 사용량. 노트를 한 번 만든 뒤에만 알 수 있다. */
+// ── 노트 (Claude · ChatGPT · Gemini) ───────────────────────────────────
+const noteKey = (t, kind, writer) => `${t.video_id}|${t.language}|${t.is_generated ? 1 : 0}|${kind}|${writer}`;
+/** 구독 사용량. Claude는 노트를 한 번 만든 뒤에, Gemini는 바로 알 수 있고 ChatGPT는 알려 주지 않는다. */
 function limitsText(limits) {
   const pct = (w) => `${Math.round(w.used * 100)}%`;
   return [limits?.five_hour && `5시간 한도 ${pct(limits.five_hour)}`, limits?.seven_day && `주간 한도 ${pct(limits.seven_day)}`].filter(Boolean).join(", ");
@@ -294,7 +297,7 @@ async function loadNotes() {
 }
 
 function currentNote() {
-  return state.notes?.notes.find((n) => n.kind === state.noteKind) || null;
+  return state.notes?.notes.find((n) => n.kind === state.noteKind && n.writer === state.writer) || null;
 }
 
 function renderNotes() {
@@ -304,74 +307,84 @@ function renderNotes() {
   const kinds = info.kinds.map((k) =>
     `<button type="button" role="radio" aria-checked="${k.kind === state.noteKind}" data-note-kind="${k.kind}">${escapeHtml(k.label)}</button>`).join("");
   const label = info.kinds.find((k) => k.kind === state.noteKind)?.label || "";
-  const job = state.noteJobs[noteKey(t, state.noteKind)];
+  const writer = state.writers?.find((w) => w.key === state.writer);
+  const ai = WRITER_NAMES[state.writer];
+  const writerTabs = Object.entries(WRITER_NAMES).map(([key, name]) => {
+    const made = info.notes.some((n) => n.kind === state.noteKind && n.writer === key);
+    return `<button type="button" role="radio" aria-checked="${key === state.writer}" data-writer="${key}">${name}${made ? `<span class="made" title="만든 노트 있음"><span class="sr-only"> (만든 노트 있음)</span></span>` : ""}</button>`;
+  }).join("");
+  const job = state.noteJobs[noteKey(t, state.noteKind, state.writer)];
   const note = currentNote();
   let main;
   if (job) {
     main = `
       <div class="note-status loading"><span class="spinner" aria-hidden="true"></span>
-        <span>${escapeHtml(label)} 노트를 쓰는 중</span><span class="asr-elapsed">${clock(job.elapsed_sec || 0)}</span></div>
-      ${job.partial ? `<div class="note-doc">${markdownToHtml(job.partial, t.video_id)}</div>` : `<p class="muted small">Claude가 스크립트 전체를 읽고 있습니다. 보통 30초~2분 걸립니다.</p>`}`;
+        <span>${job.status === "queued" ? "앞선 노트가 끝나기를 기다리는 중" : `${ai} · ${escapeHtml(label)} 노트를 쓰는 중`}</span><span class="asr-elapsed">${clock(job.elapsed_sec || 0)}</span></div>
+      ${job.partial ? `<div class="note-doc">${markdownToHtml(job.partial, t.video_id)}</div>` : `<p class="muted small">스크립트 전체를 읽고 있습니다. 보통 1~3분 걸립니다.${state.writer === "chatgpt" ? " ChatGPT는 다 쓴 뒤 한 번에 보여 줍니다." : ""}</p>`}`;
   } else if (note) {
     main = `
       <div class="note-meta">
         <span>${escapeHtml(formatDate(note.created_at))} · ${escapeHtml(modelName(note.model))}</span>
         <span class="note-actions">
           <button type="button" class="btn" data-note-copy><svg class="icon"><use href="#i-copy"/></svg><span>노트 복사</span></button>
-          <a class="btn btn-quiet" download href="/api/notes/${encodeURIComponent(t.video_id)}/export?${new URLSearchParams({ language: t.language, generated: String(t.is_generated), kind: note.kind })}"><svg class="icon"><use href="#i-download"/></svg>Markdown</a>
+          <a class="btn btn-quiet" download href="/api/notes/${encodeURIComponent(t.video_id)}/export?${new URLSearchParams({ language: t.language, generated: String(t.is_generated), kind: note.kind, writer: note.writer })}"><svg class="icon"><use href="#i-download"/></svg>Markdown</a>
           <button type="button" class="btn-link" data-note-make="force"><svg class="icon"><use href="#i-refresh"/></svg>다시 만들기</button>
         </span>
       </div>
       <div class="note-doc">${markdownToHtml(note.markdown, t.video_id)}</div>`;
-  } else if (info.available) {
-    const used = limitsText(info.limits);
+  } else if (!state.writers) {
+    main = `<p class="note-status muted">${ai} 연결을 확인하는 중…</p>`;
+  } else if (writer?.available) {
+    const used = limitsText(writer.limits);
     main = `
       <div class="note-empty">
-        <p>Claude가 스크립트 전체를 읽고 <b>${escapeHtml(label)}</b> 노트를 만듭니다.</p>
+        <p>${ai}가 스크립트 전체를 읽고 <b>${escapeHtml(label)}</b> 노트를 만듭니다.</p>
         <p class="muted small">${state.noteKind === "english"
           ? "핵심 표현마다 뜻·쓰임·예문을 정리하고, 따라 말하기 문장과 복습 퀴즈를 붙입니다."
           : "강의 흐름대로 요점을 정리하고, 핵심 개념과 복습 질문을 붙입니다."}
-          Claude 구독 사용량을 쓰며, 만든 노트는 저장됩니다.${used ? ` 지난 노트까지 사용량: ${used}.` : ""}</p>
-        <button type="button" class="btn btn-primary" data-note-make>노트 만들기</button>
+          ${ai} 구독 사용량을 쓰며, 만든 노트는 저장됩니다.${used ? ` 지금까지 쓴 양: ${used}.` : ""}</p>
+        <button type="button" class="btn btn-primary" data-note-make>${ai}로 노트 만들기</button>
       </div>`;
   } else {
     main = `
       <div class="note-empty">
-        <p>노트를 만들려면 Claude 구독 계정 연결이 필요합니다.</p>
-        <p class="muted small">${escapeHtml(info.note)} 터미널에서 <code>claude auth login</code>으로 로그인한 뒤 1분쯤 후 이 화면을 새로 고치세요. API 키는 필요 없습니다.</p>
+        <p>${ai} 구독 계정 연결이 필요합니다.</p>
+        <p class="muted small">${escapeHtml(writer?.info || "")} 터미널에서 <code>${escapeHtml(writer?.login_command || "")}</code>를 실행해 로그인한 뒤 다시 확인하세요. API 키는 필요 없습니다.</p>
+        <button type="button" class="btn" data-writers-check>다시 확인</button>
       </div>`;
   }
   els.body.innerHTML = `
     <div class="note-head">
       <div class="segmented" role="radiogroup" aria-label="노트 종류">${kinds}</div>
+      <div class="segmented" role="radiogroup" aria-label="노트를 쓸 AI">${writerTabs}</div>
     </div>
     ${main}`;
 }
 
 function modelName(id) {
-  return { "claude-opus-5-5": "Claude Opus 5.5", "claude-sonnet-5-5": "Claude Sonnet 5.5" }[id] || id;
+  return { "claude-opus-5-5": "Claude Opus 5.5", "claude-sonnet-5-5": "Claude Sonnet 5.5", "gpt-6.1-sol": "GPT-6.1 Sol", "gemini-4-neon-medium": "Gemini 4 Neon" }[id] || id;
 }
 
 async function makeNote(force) {
-  const t = state.transcript, kind = state.noteKind, key = noteKey(t, kind);
+  const t = state.transcript, kind = state.noteKind, writer = state.writer, key = noteKey(t, kind, writer);
   if (state.noteJobs[key]) return;
   try {
     const data = await api("/api/notes", {
       method: "POST",
-      body: JSON.stringify({ video_id: t.video_id, language: t.language, is_generated: t.is_generated, kind, force_refresh: force }),
+      body: JSON.stringify({ video_id: t.video_id, language: t.language, is_generated: t.is_generated, kind, writer, force_refresh: force }),
     });
     if (data.note) { await loadNotes(); return; }
     let job = data.job;
     state.noteJobs[key] = job;
     while (job.status !== "done" && job.status !== "error") {
       state.noteJobs[key] = job;
-      if (state.view === "notes" && state.transcript === t && state.noteKind === kind) renderNotes();
+      if (state.view === "notes" && state.transcript === t && state.noteKind === kind && state.writer === writer) renderNotes();
       await new Promise((r) => setTimeout(r, 1000));
       ({ job } = await api(`/api/jobs/${job.id}`));
     }
     delete state.noteJobs[key];
     if (job.status === "error") throw job.error;
-    toast(`노트를 만들었습니다 · ${clock(job.elapsed_sec)} 걸림`);
+    toast(`${WRITER_NAMES[writer]} 노트를 만들었습니다 · ${clock(job.elapsed_sec)} 걸림`);
   } catch (err) {
     delete state.noteJobs[key];
     if (state.transcript === t && state.view === "notes") {
@@ -379,7 +392,14 @@ async function makeNote(force) {
       window.scrollTo({ top: 0, behavior: "smooth" });
     }
   }
+  loadWriters();
   if (state.transcript === t) await loadNotes();
+}
+
+async function loadWriters() {
+  try { state.writers = (await api("/api/writers")).writers; } catch { state.writers = state.writers || []; }
+  if (state.view === "notes" && state.transcript) renderNotes();
+  renderHealth();
 }
 
 /** 노트용 작은 Markdown 렌더러: 제목, 목록, 인용, 굵게, 인라인 코드, [mm:ss] 링크만. */
@@ -428,6 +448,15 @@ els.body.addEventListener("click", async (e) => {
     renderNotes();
     return;
   }
+  const writerBtn = e.target.closest("[data-writer]");
+  if (writerBtn) {
+    state.writer = writerBtn.dataset.writer;
+    localStorage.setItem("yti.writer", state.writer);
+    renderNotes();
+    return;
+  }
+  const check = e.target.closest("[data-writers-check]");
+  if (check) { check.disabled = true; check.textContent = "확인하는 중…"; loadWriters(); return; }
   const make = e.target.closest("[data-note-make]");
   if (make) { clearStatus(); makeNote(make.dataset.noteMake === "force"); return; }
   if (e.target.closest("[data-note-copy]")) {
@@ -701,14 +730,20 @@ async function loadHealth() {
     state.asr = data.transcriber || null;
     const rows = [...data.extractors];
     if (state.asr) rows.push({ ...state.asr, note: state.asr.note || "자막 없는 영상용" });
-    if (data.notes) rows.push({ ...data.notes, name: "notes" });
-    els.health.innerHTML = rows.map((e) => `
-      <li><span class="dot ${e.available ? "" : "is-off"}" aria-hidden="true"></span>
-        <span>${escapeHtml(extractorName(e.name))}${e.note ? `<span class="note">${escapeHtml(e.note)}</span>` : ""}</span>
-        <span class="ver">${e.version ? escapeHtml(e.version) : "사용 불가"}</span></li>`).join("");
+    state.healthRows = rows;
+    renderHealth();
   } catch (err) {
     els.health.innerHTML = `<li><span class="dot is-off"></span><span>${escapeHtml(err.message)}</span></li>`;
   }
+}
+
+function renderHealth() {
+  if (!state.healthRows) return;
+  const ais = (state.writers || []).map((w) => ({ name: `노트 · ${w.label}`, available: w.available, version: w.available ? w.info : null, note: w.available ? null : w.info }));
+  els.health.innerHTML = [...state.healthRows, ...ais].map((e) => `
+      <li><span class="dot ${e.available ? "" : "is-off"}" aria-hidden="true"></span>
+        <span>${escapeHtml(extractorName(e.name))}${e.note ? `<span class="note">${escapeHtml(e.note)}</span>` : ""}</span>
+        <span class="ver">${e.version ? escapeHtml(e.version) : "사용 불가"}</span></li>`).join("");
 }
 
 // ── 이벤트 ─────────────────────────────────────────
@@ -782,4 +817,5 @@ els.history.addEventListener("click", (e) => {
 loadHistory();
 loadPlaylists();
 loadHealth();
+loadWriters();
 els.input.focus();

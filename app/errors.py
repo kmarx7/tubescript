@@ -183,7 +183,7 @@ class JobNotFoundError(AppError):
     default_message = "작업을 찾을 수 없습니다. 서버가 재시작되었을 수 있습니다. 다시 시도해 주세요."
 
 
-# ── 노트 (v3, Claude 구독) ──────────────────────────────────
+# ── 노트 (v3, 구독 계정) ──────────────────────────────────
 
 
 class NotCachedError(AppError):
@@ -198,8 +198,7 @@ class NotesAuthError(AppError):
     http_status = 503
     pass_to_next = False
     default_message = (
-        "Claude 구독 계정에 연결되어 있지 않습니다. 터미널에서 'claude auth login'으로 로그인한 뒤 "
-        "다시 시도하세요. (README의 '노트 만들기' 참고)"
+        "구독 계정에 연결되어 있지 않습니다. README의 '노트 만들기'를 확인하세요."
     )
 
 
@@ -207,14 +206,14 @@ class NotesLimitError(AppError):
     code = "notes_limit"
     http_status = 429
     pass_to_next = False
-    default_message = "Claude 구독 사용 한도에 닿았습니다. 한도가 풀린 뒤 다시 시도하세요."
+    default_message = "구독 사용 한도에 닿았습니다. 한도가 풀린 뒤 다시 시도하세요."
 
 
 class NotesRefusedError(AppError):
     code = "notes_refused"
     http_status = 422
     pass_to_next = False
-    default_message = "Claude가 이 내용으로 노트를 만들지 않았습니다. 다른 노트 종류로 시도해 보세요."
+    default_message = "AI가 이 내용으로 노트를 만들지 않았습니다. 다른 AI나 다른 노트 종류로 시도해 보세요."
 
 
 class NotesFailedError(AppError):
