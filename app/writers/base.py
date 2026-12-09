@@ -41,6 +41,7 @@ class Reply:
     input_tokens: int = 0
     output_tokens: int = 0
     truncated: bool = False
+    cached_tokens: int = 0  # 입력 중 AI 회사의 프롬프트 캐시에서 다시 읽은 양
 
 
 def clean_env() -> dict[str, str]:
@@ -75,7 +76,8 @@ class CliWriter:
     def check_login(self, binary: str) -> tuple[bool, str]:
         raise NotImplementedError
 
-    def command(self, binary: str, system: str, workdir: Path) -> list[str]:
+    def command(self, binary: str, system: str, scratch: Path) -> list[str]:
+        """scratch: 이번 실행에만 쓰는 임시 폴더 (지시문 파일 등). 작업 폴더와는 다르다."""
         raise NotImplementedError
 
     def stdin(self, system: str, prompt: str) -> str:
@@ -122,9 +124,11 @@ class CliWriter:
         binary = self.find()
         if not ok or not binary:
             raise self.auth_error(reason)
+        workdir = config.AI_WORKDIR
+        workdir.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="yti-note-") as tmp, tempfile.TemporaryFile("w+") as stderr:
             proc = subprocess.Popen(
-                self.command(binary, system, Path(tmp)), cwd=tmp, env=clean_env(),
+                self.command(binary, system, Path(tmp)), cwd=workdir, env=clean_env(),
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr, text=True, encoding="utf-8",
             )
             timer = threading.Timer(config.NOTES_TIMEOUT_SEC, proc.kill)

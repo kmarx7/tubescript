@@ -33,7 +33,7 @@ class GeminiWriter(CliWriter):
         self.limits = limits
         return True, "Google 계정"
 
-    def command(self, binary: str, system: str, workdir: Path) -> list[str]:
+    def command(self, binary: str, system: str, scratch: Path) -> list[str]:
         return [
             binary, "--input-format", "stream-json", "--output-format", "stream-json", "--sandbox",
             "--disable-slash-commands", "--print-timeout", f"{config.NOTES_TIMEOUT_SEC}s",
@@ -66,7 +66,10 @@ class GeminiWriter(CliWriter):
         if not text:
             raise NotesFailedError(detail="빈 응답")
         usage = result.get("usage") or {}
-        return Reply(text, config.NOTES_GEMINI_MODEL, usage.get("input_tokens") or 0, usage.get("output_tokens") or 0)
+        return Reply(
+            text, config.NOTES_GEMINI_MODEL, usage.get("input_tokens") or 0, usage.get("output_tokens") or 0,
+            cached_tokens=usage.get("cache_read_tokens") or 0,
+        )
 
 
 def parse_usage(text: str) -> dict[str, Any] | None:

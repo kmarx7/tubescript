@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import tempfile
 from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -54,3 +55,6 @@ NOTES_CHATGPT_MODEL = os.environ.get("YTI_NOTES_CHATGPT_MODEL", "gpt-6.1-sol")
 NOTES_GEMINI_MODEL = os.environ.get("YTI_NOTES_GEMINI_MODEL", "gemini-4-neon-medium")  # 생각 깊이가 이름에 들어 있다
 NOTES_EFFORT = os.environ.get("YTI_NOTES_EFFORT", "medium")  # low | medium | high
 NOTES_TIMEOUT_SEC = 15 * 60
+# AI 도구를 실행하는 빈 폴더. 매번 같은 경로여야 AI 회사의 프롬프트 캐시가 맞는다
+# (도구들이 작업 폴더 경로를 지시문 앞부분에 넣기 때문)
+AI_WORKDIR = Path(os.environ.get("YTI_AI_WORKDIR", Path(tempfile.gettempdir()) / "yt-insight-ai"))

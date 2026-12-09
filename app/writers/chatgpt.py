@@ -31,8 +31,8 @@ class ChatGPTWriter(CliWriter):
             return False, "구독 계정이 아닌 방식으로 로그인되어 있습니다."
         return False, "로그인되어 있지 않습니다."
 
-    def command(self, binary: str, system: str, workdir: Path) -> list[str]:
-        instructions = workdir / "instructions.md"
+    def command(self, binary: str, system: str, scratch: Path) -> list[str]:
+        instructions = scratch / "instructions.md"
         instructions.write_text(system, encoding="utf-8")
         settings = {
             "approval_policy": "never",
@@ -66,4 +66,7 @@ class ChatGPTWriter(CliWriter):
             raise self.error(failure) if failure else NotesFailedError(detail="결과 없이 끝났습니다.")
         if not text.strip():
             raise NotesFailedError(detail="빈 응답")
-        return Reply(text.strip(), config.NOTES_CHATGPT_MODEL, usage.get("input_tokens") or 0, usage.get("output_tokens") or 0)
+        return Reply(
+            text.strip(), config.NOTES_CHATGPT_MODEL, usage.get("input_tokens") or 0, usage.get("output_tokens") or 0,
+            cached_tokens=usage.get("cached_input_tokens") or 0,
+        )

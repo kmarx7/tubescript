@@ -20,6 +20,8 @@ const state = {
   noteKind: localStorage.getItem("yti.noteKind") || "lecture",
   writer: localStorage.getItem("yti.writer") || "claude",
   writers: null,            // /api/writers 응답 (로그인 상태·사용량)
+  chats: {},                // noteKey → { messages, pending: { question, partial, error } }
+  chatDraft: {},            // noteKey → 쓰다 만 질문 (다시 그려도 지워지지 않게)
   noteJobs: {},             // "영상|언어|자동|종류|AI" → 진행 중 작업 스냅샷
 };
 state.playlist = null;      // /api/playlist 응답의 playlist
@@ -331,7 +333,8 @@ function renderNotes() {
           <button type="button" class="btn-link" data-note-make="force"><svg class="icon"><use href="#i-refresh"/></svg>다시 만들기</button>
         </span>
       </div>
-      <div class="note-doc">${markdownToHtml(note.markdown, t.video_id)}</div>`;
+      <div class="note-doc">${markdownToHtml(note.markdown, t.video_id)}</div>
+      ${chatShell(note)}`;
   } else if (!state.writers) {
     main = `<p class="note-status muted">${ai} 연결을 확인하는 중…</p>`;
   } else if (writer?.available) {
@@ -359,6 +362,7 @@ function renderNotes() {
       <div class="segmented" role="radiogroup" aria-label="노트를 쓸 AI">${writerTabs}</div>
     </div>
     ${main}`;
+  if (note && !job) renderChat();
 }
 
 function modelName(id) {
@@ -400,6 +404,122 @@ async function loadWriters() {
   try { state.writers = (await api("/api/writers")).writers; } catch { state.writers = state.writers || []; }
   if (state.view === "notes" && state.transcript) renderNotes();
   renderHealth();
+}
+
+// ── 노트에 질문하기 ─────────────────────────────────
+const currentKey = () => noteKey(state.transcript, state.noteKind, state.writer);
+const chatQuery = (t, kind, writer) => new URLSearchParams({ language: t.language, generated: String(t.is_generated), kind, writer });
+const CHAT_SUGGESTIONS = {
+  english: ["이 표현들로 상황별 짧은 대화문을 만들어 줘", "헷갈리기 쉬운 표현끼리 차이를 비교해 줘", "핵심 표현으로 퀴즈 10개 내 줘"],
+  lecture: ["가장 어려운 개념을 쉬운 예로 다시 설명해 줘", "강의 내용을 바탕으로 시험 문제 5개 내 줘", "노트에서 빠진 중요한 내용이 있어?"],
+};
+
+/** 대화창 틀. 대화 내용(#chat-log)은 renderChat이 따로 채운다 (입력 중인 글이 지워지지 않게). */
+function chatShell(note) {
+  const ai = WRITER_NAMES[note.writer];
+  return `
+    <section class="chat" aria-labelledby="chat-title">
+      <div class="chat-head">
+        <h3 id="chat-title" class="chat-title">이 노트에 질문하기</h3>
+        <button type="button" class="btn-link" data-chat-clear hidden>대화 지우기</button>
+      </div>
+      <p class="muted small chat-intro">${ai}가 영상 스크립트 전체와 노트를 보고 답합니다. 질문할 때마다 ${ai} 구독 사용량을 씁니다.</p>
+      <div id="chat-log" class="chat-log" aria-live="polite"></div>
+      <form id="chat-form" class="chat-form">
+        <label for="chat-input" class="sr-only">질문</label>
+        <textarea id="chat-input" rows="2" maxlength="2000" placeholder="노트나 강의 내용에 대해 물어보세요 (Enter 보내기, Shift+Enter 줄바꿈)"></textarea>
+        <button type="submit" class="btn btn-primary chat-send">보내기</button>
+      </form>
+    </section>`;
+}
+
+async function renderChat() {
+  const t = state.transcript, key = currentKey(), log = $("#chat-log");
+  if (!log) return;
+  const input = $("#chat-input");
+  if (input && input.dataset.key !== key) { input.value = state.chatDraft[key] || ""; input.dataset.key = key; }
+  let chat = state.chats[key];
+  if (!chat) {
+    log.innerHTML = `<p class="muted small">대화를 불러오는 중…</p>`;
+    const kind = state.noteKind, writer = state.writer;
+    try {
+      const data = await api(`/api/chats/${encodeURIComponent(t.video_id)}?${chatQuery(t, kind, writer)}`);
+      chat = state.chats[key] = state.chats[key] || { messages: data.messages, pending: null };
+      if (data.job && !chat.pending) {  // 새로 고치기 전에 보낸 질문의 답을 이어서 기다린다
+        watchChat(key, "앞서 보낸 질문", data.job).catch((err) => {
+          chat.pending = { question: "앞서 보낸 질문", error: err };
+          if (currentKey() === key) renderChat();
+        });
+      }
+    } catch (err) { log.innerHTML = `<p class="muted small">${escapeHtml(err.message)}</p>`; return; }
+    if (currentKey() !== key) return;
+  }
+  const videoId = t.video_id;
+  const items = chat.messages.map((m, i) => m.role === "user"
+    ? `<div class="chat-q"><p>${escapeHtml(m.text)}</p></div>`
+    : `<div class="chat-a"><div class="note-doc">${markdownToHtml(m.text, videoId)}</div>
+        <div class="chat-a-actions">
+          <button type="button" class="btn-link" data-chat-copy="${i}"><svg class="icon"><use href="#i-copy"/></svg>복사</button>
+          ${m.appended ? `<span class="muted small">노트에 덧붙임</span>` : `<button type="button" class="btn-link" data-chat-append="${i}">노트에 덧붙이기</button>`}
+        </div></div>`);
+  const p = chat.pending;
+  if (p) {
+    items.push(`<div class="chat-q"><p>${escapeHtml(p.question)}</p></div>`);
+    items.push(p.error
+      ? `<div class="chat-a chat-error"><p>${escapeHtml(p.error.message || "답을 받지 못했습니다.")}</p></div>`
+      : `<div class="chat-a">${p.partial ? `<div class="note-doc">${markdownToHtml(p.partial, videoId)}</div>` : `<div class="loading"><span class="spinner" aria-hidden="true"></span><span>${WRITER_NAMES[state.writer]}가 답을 쓰는 중</span></div>`}</div>`);
+  }
+  if (!items.length) {
+    items.push(`<div class="chat-suggest">${CHAT_SUGGESTIONS[state.noteKind].map((q) => `<button type="button" class="chip" data-chat-suggest>${escapeHtml(q)}</button>`).join("")}</div>`);
+  }
+  log.innerHTML = items.join("");
+  const busy = Boolean(p && !p.error);
+  $(".chat-send").disabled = busy;
+  $("[data-chat-clear]").hidden = busy || !chat.messages.length;
+}
+
+async function sendQuestion(question) {
+  const t = state.transcript, kind = state.noteKind, writer = state.writer, key = currentKey();
+  const chat = state.chats[key];
+  question = question.trim();
+  if (!question || !chat || (chat.pending && !chat.pending.error)) return;
+  chat.pending = { question, partial: "" };
+  state.chatDraft[key] = "";
+  const input = $("#chat-input");
+  if (input) input.value = "";
+  renderChat();
+  $("#chat-log")?.lastElementChild?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  try {
+    const { job } = await api("/api/chats", {
+      method: "POST",
+      body: JSON.stringify({ video_id: t.video_id, language: t.language, is_generated: t.is_generated, kind, writer, question }),
+    });
+    await watchChat(key, question, job);
+  } catch (err) {
+    chat.pending = { question, error: err };
+    state.chatDraft[key] = question;  // 실패하면 질문을 되돌려 다시 보낼 수 있게
+    if (currentKey() === key) { renderChat(); const box = $("#chat-input"); if (box && !box.value) box.value = question; }
+  }
+}
+
+async function watchChat(key, question, job) {
+  const chat = state.chats[key];
+  chat.pending = chat.pending || { question, partial: "" };
+  while (job.status !== "done" && job.status !== "error") {
+    chat.pending.partial = job.partial || "";
+    if (currentKey() === key && state.view === "notes") renderChat();
+    await new Promise((r) => setTimeout(r, 1000));
+    ({ job } = await api(`/api/jobs/${job.id}`));
+  }
+  if (job.status === "error") throw job.error;
+  chat.messages = job.result.messages;
+  chat.pending = null;
+  if (currentKey() === key && state.view === "notes") renderChat();
+  loadWriters();
+}
+
+async function chatAction(path, body, method = "POST") {
+  try { return await api(path, { method, body: body && JSON.stringify(body) }); } catch (err) { toast(err.message); return null; }
 }
 
 /** 노트용 작은 Markdown 렌더러: 제목, 목록, 인용, 굵게, 인라인 코드, [mm:ss] 링크만. */
@@ -453,6 +573,32 @@ els.body.addEventListener("click", async (e) => {
     state.writer = writerBtn.dataset.writer;
     localStorage.setItem("yti.writer", state.writer);
     renderNotes();
+    return;
+  }
+  const suggest = e.target.closest("[data-chat-suggest]");
+  if (suggest) { sendQuestion(suggest.textContent); return; }
+  const copyBtn = e.target.closest("[data-chat-copy]");
+  if (copyBtn) {
+    const text = state.chats[currentKey()]?.messages[Number(copyBtn.dataset.chatCopy)]?.text || "";
+    try { await navigator.clipboard.writeText(text); toast("답을 복사했습니다"); } catch { toast("복사하지 못했습니다"); }
+    return;
+  }
+  const appendBtn = e.target.closest("[data-chat-append]");
+  if (appendBtn) {
+    const t = state.transcript, key = currentKey();
+    appendBtn.disabled = true;
+    const data = await chatAction("/api/chats/append", { video_id: t.video_id, language: t.language, is_generated: t.is_generated, kind: state.noteKind, writer: state.writer, index: Number(appendBtn.dataset.chatAppend) });
+    if (data) {
+      state.chats[key].messages = data.messages;
+      await loadNotes();
+      toast("노트 끝에 덧붙였습니다");
+    } else appendBtn.disabled = false;
+    return;
+  }
+  if (e.target.closest("[data-chat-clear]")) {
+    const t = state.transcript, key = currentKey();
+    const data = await chatAction(`/api/chats/${encodeURIComponent(t.video_id)}?${chatQuery(t, state.noteKind, state.writer)}`, null, "DELETE");
+    if (data) { state.chats[key] = { messages: [], pending: null }; renderChat(); toast("대화를 지웠습니다"); }
     return;
   }
   const check = e.target.closest("[data-writers-check]");
@@ -709,6 +855,23 @@ els.playlists.addEventListener("click", (e) => {
   els.input.value = playlistUrl(btn.dataset.list);
   openPlaylist(els.input.value);
   window.scrollTo({ top: 0 });
+});
+
+els.body.addEventListener("submit", (e) => {
+  if (e.target.id !== "chat-form") return;
+  e.preventDefault();
+  sendQuestion($("#chat-input").value);
+});
+
+els.body.addEventListener("keydown", (e) => {
+  // 한글 조합 중의 Enter는 글자를 확정하는 것이라 보내지 않는다
+  if (e.target.id !== "chat-input" || e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+  e.preventDefault();
+  sendQuestion(e.target.value);
+});
+
+els.body.addEventListener("input", (e) => {
+  if (e.target.id === "chat-input") state.chatDraft[currentKey()] = e.target.value;
 });
 
 // ── 기록·상태 ───────────────────────────────────────
