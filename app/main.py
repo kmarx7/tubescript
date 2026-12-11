@@ -14,7 +14,8 @@ from pydantic import BaseModel, Field
 
 from app import config
 from app.cache import Cache
-from app.errors import AppError, NotCachedError
+from app.chat import append_to_note, ask, message
+from app.errors import AppError, BadRequestError, NotCachedError
 from app.extractors.oembed import fetch_oembed
 from app.extractors.playlist import fetch_playlist
 from app.extractors.registry import build_chain
@@ -53,6 +54,8 @@ writers = build_writers()
 note_jobs = JobManager(keep=config.JOB_HISTORY_LIMIT)
 playlists = PlaylistService(cache, service, fetch_playlist)
 batch_jobs = JobManager(keep=config.JOB_HISTORY_LIMIT)
+# 대화는 노트 만들기를 기다리지 않게 따로 돈다
+chat_jobs = JobManager(keep=config.JOB_HISTORY_LIMIT)
 
 
 class TracksRequest(BaseModel):
@@ -80,6 +83,25 @@ class PlaylistRequest(BaseModel):
 
 class BatchRequest(BaseModel):
     video_ids: list[str] = Field(min_length=1, max_length=config.PLAYLIST_BATCH_MAX)
+
+
+class NoteKey(BaseModel):
+    video_id: str = Field(min_length=11, max_length=11)
+    language: str = Field(min_length=1, max_length=20)
+    is_generated: bool
+    kind: str = Field(pattern="^(lecture|english)$")
+    writer: str = Field(pattern="^(claude|chatgpt|gemini)$")
+
+    def key(self) -> tuple:
+        return (self.video_id, self.language, self.is_generated, self.kind, self.writer)
+
+
+class ChatRequest(NoteKey):
+    question: str = Field(min_length=1, max_length=2000)
+
+
+class AppendRequest(NoteKey):
+    index: int = Field(ge=0)  # 덧붙일 답의 위치 (대화 목록 안)
 
 
 class NoteRequest(BaseModel):
@@ -144,7 +166,7 @@ def api_transcribe(body: TranscribeRequest) -> dict:
 
 @app.get("/api/jobs/{job_id}")
 def api_job(job_id: str) -> dict:
-    manager = next((m for m in (note_jobs, batch_jobs) if m.has(job_id)), jobs)
+    manager = next((m for m in (note_jobs, batch_jobs, chat_jobs) if m.has(job_id)), jobs)
     return {"job": manager.snapshot(job_id)}
 
 
@@ -258,6 +280,79 @@ def api_make_note(body: NoteRequest) -> dict:
     key = f"{body.video_id}|{body.language}|{int(body.is_generated)}|{body.kind}|{body.writer}"
     job = note_jobs.submit(key, work)
     return {"note": None, "job": note_jobs.snapshot(job.id)}
+
+
+# ── 노트에 질문하기 ──────────────────────────────────────
+
+
+def _note_or_404(key: tuple) -> dict:
+    note = cache.get_note(*key)
+    if note is None:
+        raise NotCachedError("먼저 노트를 만든 뒤 질문하세요.")
+    return note
+
+
+@app.get("/api/chats/{video_id}")
+def api_chat(
+    video_id: str,
+    language: str = Query(max_length=20),
+    generated: bool = Query(),
+    kind: str = Query(pattern="^(lecture|english)$"),
+    writer: str = Query(pattern="^(claude|chatgpt|gemini)$"),
+) -> dict:
+    key = (video_id, language, generated, kind, writer)
+    return {"messages": cache.get_chat(key), "job": chat_jobs.active("|".join(map(str, key)))}
+
+
+@app.post("/api/chats", status_code=202)
+def api_ask(body: ChatRequest) -> dict:
+    """질문을 보낸다. 답은 작업으로 만들어지고, 끝나면 질문과 함께 저장된다."""
+    key = body.key()
+    log.info("POST /api/chats %s kind=%s writer=%s len=%d", body.video_id, body.kind, body.writer, len(body.question))
+    note = _note_or_404(key)
+    transcript = _transcript_or_404(body.video_id, body.language, body.is_generated)
+    question = body.question.strip()
+
+    def work(reporter: JobReporter) -> dict:
+        reporter.stage("writing")
+        history = cache.get_chat(key)
+        answer = ask(writers[body.writer], transcript, note["markdown"], history, question, reporter.text)
+        messages = [*cache.get_chat(key), message("user", question), message("assistant", answer)]
+        cache.put_chat(key, messages)
+        return {"messages": messages}
+
+    job = chat_jobs.submit("|".join(map(str, key)), work)
+    return {"job": chat_jobs.snapshot(job.id)}
+
+
+@app.delete("/api/chats/{video_id}")
+def api_clear_chat(
+    video_id: str,
+    language: str = Query(max_length=20),
+    generated: bool = Query(),
+    kind: str = Query(pattern="^(lecture|english)$"),
+    writer: str = Query(pattern="^(claude|chatgpt|gemini)$"),
+) -> dict:
+    cache.delete_chat((video_id, language, generated, kind, writer))
+    return {"messages": []}
+
+
+@app.post("/api/chats/append")
+def api_append_answer(body: AppendRequest) -> dict:
+    """대화의 답 하나를 노트 끝에 덧붙인다."""
+    key = body.key()
+    note = _note_or_404(key)
+    messages = cache.get_chat(key)
+    if body.index >= len(messages) or messages[body.index]["role"] != "assistant" or body.index == 0:
+        raise BadRequestError("덧붙일 답을 찾지 못했습니다.", detail=str(body.index))
+    if messages[body.index].get("appended"):
+        return {"note": note, "messages": messages}
+    question, answer = messages[body.index - 1]["text"], messages[body.index]["text"]
+    note = {**note, "markdown": append_to_note(note["markdown"], question, answer)}
+    cache.put_note(note)
+    messages[body.index] = {**messages[body.index], "appended": True}
+    cache.put_chat(key, messages)
+    return {"note": note, "messages": messages}
 
 
 @app.get("/api/notes/{video_id}/export")

@@ -193,6 +193,12 @@ class NotCachedError(AppError):
     default_message = "먼저 자막을 가져온 뒤 노트를 만드세요."
 
 
+class BadRequestError(AppError):
+    code = "bad_request"
+    http_status = 400
+    pass_to_next = False
+
+
 class NotesAuthError(AppError):
     code = "notes_auth"
     http_status = 503

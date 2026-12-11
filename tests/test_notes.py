@@ -5,6 +5,7 @@ import time
 
 import pytest
 
+from app import config
 from app.cache import Cache
 from app.errors import NotesAuthError, NotesFailedError, NotesLimitError, NotesRefusedError
 from app.models import Paragraph, Segment, Transcript
@@ -173,6 +174,7 @@ MUST_HAVE = {
 
 
 def fake_binary(tmp_path, monkeypatch, cls, status, body="exit 9"):
+    monkeypatch.setattr(config, "AI_WORKDIR", tmp_path / "work")
     """로그인 확인에는 status를 내고, 글쓰기에는 body를 실행하는 가짜 명령."""
     script = tmp_path / "fake"
     script.write_text(

@@ -29,6 +29,16 @@ CREATE TABLE IF NOT EXISTS notes (
     created_at   TEXT NOT NULL,
     PRIMARY KEY (video_id, language, is_generated, kind, writer)
 );
+CREATE TABLE IF NOT EXISTS chats (
+    video_id     TEXT NOT NULL,
+    language     TEXT NOT NULL,
+    is_generated INTEGER NOT NULL,
+    kind         TEXT NOT NULL,
+    writer       TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    updated_at   TEXT NOT NULL,
+    PRIMARY KEY (video_id, language, is_generated, kind, writer)
+);
 CREATE TABLE IF NOT EXISTS tracks (
     video_id     TEXT PRIMARY KEY,
     payload_json TEXT NOT NULL,
@@ -151,6 +161,29 @@ class Cache:
             )
             self._conn.commit()
 
+    # ── 노트 대화 (v3) ──────────────────────────────────────
+    # 키는 노트와 같다: (영상, 언어, 자동 여부, 노트 종류, AI)
+
+    def get_chat(self, key: tuple) -> list[dict]:
+        row = self._one(
+            "SELECT payload_json FROM chats WHERE video_id=? AND language=? AND is_generated=? AND kind=? AND writer=?",
+            _note_key(key),
+        )
+        return json.loads(row["payload_json"]) if row else []
+
+    def put_chat(self, key: tuple, messages: list[dict]) -> None:
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        self._write(
+            "INSERT OR REPLACE INTO chats VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (*_note_key(key), json.dumps(messages, ensure_ascii=False), now),
+        )
+
+    def delete_chat(self, key: tuple) -> None:
+        self._write(
+            "DELETE FROM chats WHERE video_id=? AND language=? AND is_generated=? AND kind=? AND writer=?",
+            _note_key(key),
+        )
+
     # ── 트랙 목록 (YouTube 재요청을 줄이기 위해) ─────────────────
 
     def get_tracks(self, video_id: str) -> tuple[list[TrackInfo], VideoMeta] | None:
@@ -220,3 +253,8 @@ class Cache:
     def _one(self, sql: str, args: tuple) -> sqlite3.Row | None:
         with self._lock:
             return self._conn.execute(sql, args).fetchone()
+
+
+def _note_key(key: tuple) -> tuple:
+    video_id, language, is_generated, kind, writer = key
+    return (video_id, language, int(is_generated), kind, writer)

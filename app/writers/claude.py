@@ -22,7 +22,7 @@ class ClaudeWriter(CliWriter):
             return False, "구독 계정이 아닌 방식으로 로그인되어 있습니다."
         return True, f"{str(status.get('subscriptionType') or '').title()} 구독".strip()
 
-    def command(self, binary: str, system: str, workdir: Path) -> list[str]:
+    def command(self, binary: str, system: str, scratch: Path) -> list[str]:
         return [
             binary, "-p", "--safe-mode", "--tools", "", "--strict-mcp-config", "--disable-slash-commands",
             "--no-session-persistence", "--model", config.NOTES_CLAUDE_MODEL, "--effort", config.NOTES_EFFORT,
@@ -64,7 +64,10 @@ class ClaudeWriter(CliWriter):
             raise NotesFailedError(detail="빈 응답")
         usage = result.get("usage", {})
         tokens_in = sum(usage.get(k) or 0 for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
-        return Reply(final.strip(), model, tokens_in, usage.get("output_tokens") or 0, result.get("stop_reason") == "max_tokens")
+        return Reply(
+            final.strip(), model, tokens_in, usage.get("output_tokens") or 0,
+            result.get("stop_reason") == "max_tokens", usage.get("cache_read_input_tokens") or 0,
+        )
 
 
 def parse_limits(info: dict[str, Any]) -> dict[str, Any] | None:
